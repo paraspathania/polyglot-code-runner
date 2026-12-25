@@ -126,6 +126,10 @@
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"></path><path d="M18 9l-5 5-4-4-3 3"></path></svg>
                         Benchmark
                     </div>
+                    <div class="tab" data-panel="history" role="button" tabindex="0">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
+                        History
+                    </div>
                     <div class="spacer"></div>
                     <span id="status-badge" class="status-badge idle">
                         <span class="status-dot"></span> <span id="status-text">Ready</span>
@@ -200,6 +204,18 @@ print(" ".join(str(i) for i in range(n, 0, -1)))</textarea>
                         <div id="bench-results" class="bench-results">
                             <div class="welcome-msg">Click <strong>Benchmark</strong> in the header to run all filled language tabs sequentially across each input size.</div>
                         </div>
+                    </div>
+                </div>
+                <div id="panel-history" class="panel-content">
+                    <div class="tests-toolbar">
+                        <div id="history-summary" class="tests-summary">0 / 50 executions</div>
+                        <button id="clear-history-btn" type="button" class="btn-secondary btn-xs btn-danger-subtle">Clear History</button>
+                    </div>
+                    <div class="history-layout">
+                        <div id="history-list" class="history-list">
+                            <div class="welcome-msg">No executions recorded yet. Run code, grade test cases, compare, or benchmark to populate history.</div>
+                        </div>
+                        <div id="history-detail" class="history-detail" style="display:none;"></div>
                     </div>
                 </div>
             </div>
