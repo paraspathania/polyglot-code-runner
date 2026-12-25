@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import net from 'net';
 import { Express, NextFunction, Request, Response } from 'express';
 import {
     RATE_LIMIT_HEAVY_MAX,
@@ -22,6 +23,8 @@ export interface RateLimiterOptions {
     redis?: RedisRateLimitClient | null;
 }
 
+const TRUST_PROXY_PRESETS = new Set(['loopback', 'linklocal', 'uniquelocal']);
+
 const ATOMIC_INCR_SCRIPT = `
 local count = redis.call('INCR', KEYS[1])
 if count == 1 then
@@ -35,22 +38,59 @@ end
 return { count, ttl }
 `;
 
+function isValidIpOrCidr(token: string): boolean {
+    if (TRUST_PROXY_PRESETS.has(token.toLowerCase())) {
+        return true;
+    }
+    const slashIdx = token.indexOf('/');
+    if (slashIdx === -1) {
+        return net.isIP(token) !== 0;
+    }
+    const ipPart = token.slice(0, slashIdx);
+    const prefixStr = token.slice(slashIdx + 1);
+    const ipVersion = net.isIP(ipPart);
+    if (ipVersion === 0 || !/^\d+$/.test(prefixStr)) {
+        return false;
+    }
+    const prefix = Number(prefixStr);
+    return ipVersion === 4 ? prefix >= 0 && prefix <= 32 : prefix >= 0 && prefix <= 128;
+}
+
 /**
  * Configures Express `trust proxy` explicitly based on deployment topology.
  * Defaults to `false` so arbitrary client-supplied X-Forwarded-For headers are ignored.
+ * Throws a startup error for invalid or unsafe values (such as `"true"` or negative hop counts).
  */
 export function configureTrustProxy(app: Express, rawValue = TRUST_PROXY): void {
-    const trimmed = String(rawValue || '').trim();
+    const trimmed = String(rawValue ?? '').trim();
     if (!trimmed || trimmed === 'false' || trimmed === '0') {
         app.set('trust proxy', false);
         return;
     }
-    if (/^\d+$/.test(trimmed)) {
-        app.set('trust proxy', Number(trimmed));
+    if (trimmed.toLowerCase() === 'true') {
+        throw new Error(
+            'Invalid TRUST_PROXY configuration "true": trusting all proxies allows X-Forwarded-For spoofing. Use a hop count (e.g. "1") or explicit IP/CIDR list.'
+        );
+    }
+    if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
+        const hops = Number(trimmed);
+        if (!Number.isInteger(hops) || hops < 1) {
+            throw new Error(
+                `Invalid TRUST_PROXY hop count "${rawValue}": must be a positive integer (e.g. "1") or "false".`
+            );
+        }
+        app.set('trust proxy', hops);
         return;
     }
-    const list = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
-    app.set('trust proxy', list.length === 1 ? list[0] : list);
+
+    const tokens = trimmed.split(',').map((s) => s.trim()).filter(Boolean);
+    if (tokens.length === 0 || tokens.some((t) => !isValidIpOrCidr(t))) {
+        throw new Error(
+            `Invalid TRUST_PROXY configuration "${rawValue}": expected "false", a positive integer hop count, or a comma-separated list of valid IPs/CIDRs/presets (loopback, linklocal, uniquelocal).`
+        );
+    }
+
+    app.set('trust proxy', tokens.length === 1 ? tokens[0] : tokens);
 }
 
 export function resolveClientIp(req: Request): string {
@@ -64,8 +104,13 @@ function hashClientKey(clientIp: string): string {
 }
 
 /**
- * Creates a rate-limiting middleware backed by atomic Redis counters with
- * a bounded per-process in-memory sliding-window fallback when Redis is unavailable.
+ * Creates a rate-limiting middleware:
+ * - Primary (when Redis is ready): atomic **fixed-window** counter (`INCR` + `PEXPIRE`).
+ * - Fallback (when Redis is unavailable or errors): bounded per-process **sliding-window** `Map`.
+ *
+ * Note on Redis errors: if a Redis `EVAL` fails after sending, the `INCR` may have succeeded on
+ * the Redis server even though the response was lost. Falling back to the per-process limiter
+ * ensures rate limiting is never silently disabled, though that request may be counted in both.
  */
 export function createRateLimiter(options: RateLimiterOptions) {
     const {
@@ -76,6 +121,17 @@ export function createRateLimiter(options: RateLimiterOptions) {
         redis = redisClient as unknown as RedisRateLimitClient,
     } = options;
 
+    if (!Number.isInteger(maxRequests) || maxRequests <= 0) {
+        throw new Error(`Invalid rate-limit maxRequests (${maxRequests}): must be a positive integer.`);
+    }
+    if (!Number.isInteger(windowMs) || windowMs <= 0) {
+        throw new Error(`Invalid rate-limit windowMs (${windowMs}): must be a positive integer.`);
+    }
+    if (!Number.isInteger(maxInMemoryKeys) || maxInMemoryKeys <= 0) {
+        throw new Error(`Invalid rate-limit maxInMemoryKeys (${maxInMemoryKeys}): must be a positive integer.`);
+    }
+
+    // Per-process sliding-window fallback store (bounded by maxInMemoryKeys)
     const ipHits = new Map<string, number[]>();
 
     const pruneExpired = (now: number) => {
@@ -102,9 +158,10 @@ export function createRateLimiter(options: RateLimiterOptions) {
 
         if (!ipHits.has(key) && ipHits.size >= maxInMemoryKeys) {
             pruneExpired(now);
+            // Do not silently evict active entries; fail closed for new keys until slots expire
             if (ipHits.size >= maxInMemoryKeys) {
-                const oldestKey = ipHits.keys().next().value;
-                if (oldestKey !== undefined) ipHits.delete(oldestKey);
+                const retryAfterSec = Math.max(1, Math.ceil(windowMs / 1000));
+                return { allowed: false, retryAfterSec };
             }
         }
 
@@ -121,13 +178,30 @@ export function createRateLimiter(options: RateLimiterOptions) {
 
         if (redis && redis.isReady) {
             try {
-                const result = (await redis.eval(ATOMIC_INCR_SCRIPT, {
+                // Atomic fixed-window counter in Redis
+                const result = await redis.eval(ATOMIC_INCR_SCRIPT, {
                     keys: [redisKey],
                     arguments: [String(windowMs)],
-                })) as [number | string, number | string];
+                });
 
-                const count = Number(result?.[0] ?? 0);
-                const ttlMs = Number(result?.[1] ?? windowMs);
+                if (!Array.isArray(result) || result.length !== 2) {
+                    throw new Error('Malformed Redis eval response: expected a 2-element array');
+                }
+
+                const rawCount = result[0];
+                const rawTtl = result[1];
+                const isNumericInput = (v: unknown) =>
+                    typeof v === 'number' || (typeof v === 'string' && v.trim() !== '');
+
+                const count = isNumericInput(rawCount) ? Number(rawCount) : NaN;
+                const ttlMs = isNumericInput(rawTtl) ? Number(rawTtl) : NaN;
+
+                if (!Number.isFinite(count) || !Number.isInteger(count) || count <= 0) {
+                    throw new Error(`Malformed Redis eval response: invalid count (${String(rawCount)})`);
+                }
+                if (!Number.isFinite(ttlMs) || ttlMs <= 0 || ttlMs > windowMs) {
+                    throw new Error(`Malformed Redis eval response: invalid TTL (${String(rawTtl)})`);
+                }
 
                 if (count > maxRequests) {
                     const retryAfterSec = Math.max(1, Math.ceil(ttlMs / 1000));
@@ -140,11 +214,12 @@ export function createRateLimiter(options: RateLimiterOptions) {
                 }
                 return next();
             } catch (err: any) {
+                // Increment may have succeeded before the response was lost; fall back per-process
                 console.warn(`Redis rate-limit fallback (${category}):`, err?.message || err);
             }
         }
 
-        // Per-process bounded fallback when Redis is unavailable
+        // Bounded per-process sliding-window fallback when Redis is unavailable
         const memResult = checkInMemory(`${category}:${clientHash}`, now);
         if (!memResult.allowed) {
             res.setHeader('Retry-After', String(memResult.retryAfterSec));
