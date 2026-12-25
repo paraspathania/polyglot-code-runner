@@ -286,6 +286,7 @@ function switchRightPanel(target) {
     document.getElementById('panel-tests').classList.toggle('active', target === 'tests');
     document.getElementById('panel-compare').classList.toggle('active', target === 'compare');
     document.getElementById('panel-benchmark').classList.toggle('active', target === 'benchmark');
+    document.getElementById('panel-history').classList.toggle('active', target === 'history');
 }
 
 rightTabs.forEach((tab) => {
@@ -476,6 +477,28 @@ async function runComparison() {
     setStatus(allLanguagesPassed ? 'success' : 'error', allLanguagesPassed ? 'Compared' : 'Partial');
     compareSummary.className = `tests-summary ${allLanguagesPassed ? 'all-pass' : 'has-fail'}`;
     compareSummary.textContent = `Compared ${data.results.length} language(s) • ${testCases.length} test(s)`;
+
+    const totalCompareRunMs = Math.round(
+        data.results.reduce((sum, r) => sum + (Number(r.runMs) || 0), 0) * 10
+    ) / 10;
+    const compareOut = data.results
+        .map((r) => `${r.language.toUpperCase()}: ${r.passed}/${r.total} passed (compile ${r.compileMs}ms, run ${r.runMs}ms)`)
+        .join('\n');
+    const firstFailed = data.results.flatMap((r) => r.cases || []).find((c) => !c.passed);
+
+    addHistoryEntry({
+        type: 'Compare',
+        language: solutions.some((s) => s.language === activeLanguage) ? activeLanguage : solutions[0].language,
+        code: (solutions.find((s) => s.language === activeLanguage) || solutions[0]).code,
+        stdin: testCases.map((tc, i) => `Case #${i + 1}: ${tc.input}`).join('\n'),
+        stdout: compareOut,
+        stderr: firstFailed?.stderr || '',
+        error: allLanguagesPassed ? null : (firstFailed?.error || 'Some test cases failed'),
+        status: allLanguagesPassed ? 'Success' : 'Failed',
+        runtimeMs: totalCompareRunMs,
+        memoryKb: null,
+        solutions,
+    });
 }
 
 runCompareBtn.addEventListener('click', async () => {
@@ -551,6 +574,24 @@ runBtn.addEventListener('click', async () => {
                 setStatus(allPassed ? 'success' : 'error', allPassed ? 'Passed' : 'Failed');
                 testsSummary.className = `tests-summary ${allPassed ? 'all-pass' : 'has-fail'}`;
                 testsSummary.textContent = `${passed} / ${total} Passed • ${totalRuntimeMs}ms`;
+
+                const firstErrCase = data.results.find((r) => !r.passed && (r.error || r.stderr));
+                addHistoryEntry({
+                    type: 'Grade',
+                    language,
+                    code,
+                    stdin: testCases.map((tc, i) => `Case #${i + 1}: ${tc.input}`).join('\n'),
+                    stdout: data.results
+                        .map((r, i) => `Case #${i + 1}: ${r.passed ? 'PASS' : 'FAIL'} (${r.runtimeMs}ms) -> ${r.actualOutput || '(empty)'}`)
+                        .join('\n'),
+                    stderr: firstErrCase?.stderr || '',
+                    error: allPassed ? null : (firstErrCase?.error || `${total - passed} of ${total} test case(s) failed`),
+                    status: allPassed
+                        ? 'Success'
+                        : classifyExecutionStatus(language, false, firstErrCase?.error || '', firstErrCase?.stderr || ''),
+                    runtimeMs: typeof totalRuntimeMs === 'number' ? totalRuntimeMs : null,
+                    memoryKb: null,
+                });
             }
         } else {
             const input = document.getElementById('stdin-input').value;
@@ -564,14 +605,40 @@ runBtn.addEventListener('click', async () => {
             });
 
             const result = await response.json();
-            const executionTime = (performance.now() - startTime).toFixed(0);
+            const executionTime = Math.round(performance.now() - startTime);
 
             if (!response.ok) {
                 setStatus('error', 'Failed');
                 renderOutput(result.stdout, result.stderr, result.error || 'Execution failed', executionTime, result.source);
+                if (typeof result.source === 'string') {
+                    addHistoryEntry({
+                        type: 'Run',
+                        language,
+                        code,
+                        stdin: input,
+                        stdout: result.stdout || '',
+                        stderr: result.stderr || '',
+                        error: result.error || 'Execution failed',
+                        status: classifyExecutionStatus(language, false, result.error || '', result.stderr || ''),
+                        runtimeMs: executionTime,
+                        memoryKb: null,
+                    });
+                }
             } else {
                 setStatus('success', 'Success');
                 renderOutput(result.stdout, result.stderr, null, executionTime, result.source);
+                addHistoryEntry({
+                    type: 'Run',
+                    language,
+                    code,
+                    stdin: input,
+                    stdout: result.stdout || '',
+                    stderr: result.stderr || '',
+                    error: null,
+                    status: 'Success',
+                    runtimeMs: executionTime,
+                    memoryKb: null,
+                });
             }
         }
     } catch (err) {
@@ -922,6 +989,31 @@ async function runBenchmark() {
         setStatus(allOk ? 'success' : 'error', allOk ? 'Benchmarked' : 'Issues');
         benchSummary.className = `tests-summary ${allOk ? 'all-pass' : 'has-fail'}`;
         benchSummary.textContent = `Done • ${data.results.length} cell(s) measured`;
+
+        const okCells = data.results.filter((r) => r.status === 'ok');
+        const peakMem = okCells.length > 0 ? Math.max(...okCells.map((r) => r.peakMemKb || 0)) : null;
+        const avgMedianMs = okCells.length > 0
+            ? Math.round((okCells.reduce((s, r) => s + (r.medianRunMs || 0), 0) / okCells.length) * 10) / 10
+            : null;
+        const firstBad = data.results.find((r) => r.status !== 'ok');
+
+        addHistoryEntry({
+            type: 'Benchmark',
+            language: solutions.some((s) => s.language === activeLanguage) ? activeLanguage : solutions[0].language,
+            code: (solutions.find((s) => s.language === activeLanguage) || solutions[0]).code,
+            stdin: benchMode === 'generator'
+                ? `Generator sizes: ${(data.sizes || []).join(', ')}`
+                : manualBenchCases.map((m) => `n=${m.n}: ${m.input}`).join('\n'),
+            stdout: data.results
+                .map((r) => `${r.language.toUpperCase()} (n=${r.n}): ${r.status.toUpperCase()} ${r.status === 'ok' ? `median ${r.medianRunMs}ms, peak ${(r.peakMemKb / 1024).toFixed(1)}MB` : ''}`)
+                .join('\n'),
+            stderr: firstBad?.stderr || '',
+            error: allOk ? null : (firstBad?.error || 'One or more benchmark cells failed'),
+            status: allOk ? 'Success' : (firstBad?.status === 'timeout' ? 'Timeout' : firstBad?.status === 'oom' ? 'OOM' : 'Failed'),
+            runtimeMs: avgMedianMs,
+            memoryKb: peakMem && peakMem > 0 ? peakMem : null,
+            solutions,
+        });
     } catch {
         setStatus('error', 'Error');
         benchSummary.className = 'tests-summary has-fail';
@@ -1135,3 +1227,248 @@ setEditorValueSilently(languageBuffers[activeLanguage] || '');
 updateLangTabIndicators();
 renderTestCases();
 renderManualBenchCases();
+
+// Level 1 Phase 2: Execution History
+const HISTORY_STORAGE_KEY = 'polyglot-code-runner-history-v1';
+const MAX_HISTORY_ENTRIES = 50;
+
+const historyListEl = document.getElementById('history-list');
+const historyDetailEl = document.getElementById('history-detail');
+const historySummaryEl = document.getElementById('history-summary');
+const clearHistoryBtn = document.getElementById('clear-history-btn');
+
+let executionHistory = [];
+let selectedHistoryId = null;
+
+function classifyExecutionStatus(language, ok, error, stderr) {
+    if (ok) return 'Success';
+    const errText = `${error || ''}\n${stderr || ''}`;
+    if (/timed out/i.test(errText)) return 'Timeout';
+    if (/Out of memory|137/i.test(errText)) return 'OOM';
+    if (
+        (language === 'c' || language === 'cpp' || language === 'java') &&
+        /error:|javac|gcc|g\+\+|ld returned|undeclared|expected/i.test(stderr || '')
+    ) {
+        return 'Compile Error';
+    }
+    if (
+        (language === 'python' || language === 'nodejs') &&
+        /SyntaxError|IndentationError/i.test(stderr || '')
+    ) {
+        return 'Compile Error';
+    }
+    return 'Runtime Error';
+}
+
+function loadHistory() {
+    try {
+        const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+        if (!raw) {
+            executionHistory = [];
+            return;
+        }
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+            executionHistory = [];
+            return;
+        }
+        executionHistory = parsed
+            .filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && typeof item.language === 'string')
+            .slice(0, MAX_HISTORY_ENTRIES);
+    } catch {
+        executionHistory = [];
+    }
+}
+
+function saveHistory() {
+    try {
+        localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(executionHistory.slice(0, MAX_HISTORY_ENTRIES)));
+    } catch {
+        // Never crash editor or execution workflow if localStorage fails
+    }
+}
+
+function addHistoryEntry(partial) {
+    if (!partial || !partial.language || (typeof partial.code !== 'string' || !partial.code.trim())) {
+        return;
+    }
+    const entry = {
+        id: typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        timestamp: new Date().toISOString(),
+        type: partial.type || 'Run',
+        language: partial.language,
+        code: partial.code,
+        stdin: typeof partial.stdin === 'string' ? partial.stdin : '',
+        stdout: typeof partial.stdout === 'string' ? partial.stdout : '',
+        stderr: typeof partial.stderr === 'string' ? partial.stderr : '',
+        error: partial.error || null,
+        status: partial.status || 'Success',
+        runtimeMs: typeof partial.runtimeMs === 'number' ? partial.runtimeMs : null,
+        memoryKb: typeof partial.memoryKb === 'number' ? partial.memoryKb : null,
+        solutions: Array.isArray(partial.solutions) ? partial.solutions : null,
+    };
+
+    executionHistory.unshift(entry);
+    if (executionHistory.length > MAX_HISTORY_ENTRIES) {
+        executionHistory = executionHistory.slice(0, MAX_HISTORY_ENTRIES);
+    }
+    selectedHistoryId = entry.id;
+    saveHistory();
+    renderHistory();
+}
+
+function historyStatusClass(status) {
+    if (status === 'Success') return 'pass';
+    if (status === 'Timeout' || status === 'OOM') return 'warn';
+    return 'fail';
+}
+
+function formatHistoryTime(iso) {
+    try {
+        return new Date(iso).toLocaleString();
+    } catch {
+        return iso;
+    }
+}
+
+function reopenHistoryEntry(entry) {
+    if (!entry) return;
+    if (Array.isArray(entry.solutions) && entry.solutions.length > 0) {
+        entry.solutions.forEach((sol) => {
+            if (sol && SUPPORTED_LANGUAGES.includes(sol.language) && typeof sol.code === 'string') {
+                languageBuffers[sol.language] = sol.code;
+            }
+        });
+    }
+    const targetLang = SUPPORTED_LANGUAGES.includes(entry.language) ? entry.language : activeLanguage;
+    languageBuffers[targetLang] = entry.code;
+    activeLanguage = targetLang;
+    langSelector.value = targetLang;
+    editor.setOption('mode', getCodeMirrorMode(targetLang));
+    setEditorValueSilently(languageBuffers[targetLang] || '');
+    updateLangTabIndicators();
+
+    if (entry.type === 'Run' && typeof entry.stdin === 'string') {
+        document.getElementById('stdin-input').value = entry.stdin;
+    }
+    scheduleAutosave();
+}
+
+function renderHistoryDetail(entry) {
+    if (!entry) {
+        historyDetailEl.style.display = 'none';
+        historyDetailEl.innerHTML = '';
+        return;
+    }
+    const runtimeLabel = entry.runtimeMs !== null ? `${entry.runtimeMs} ms` : 'N/A';
+    const memLabel = entry.memoryKb !== null ? `${(entry.memoryKb / 1024).toFixed(1)} MB` : null;
+    const badgeClass = historyStatusClass(entry.status);
+
+    historyDetailEl.style.display = 'flex';
+    historyDetailEl.innerHTML = `
+        <div class="history-detail-header">
+            <div class="history-item-top">
+                <span class="history-lang">${escapeHtml(entry.language)}</span>
+                <span class="history-type">${escapeHtml(entry.type)}</span>
+                <span class="case-badge ${badgeClass}">${escapeHtml(entry.status)}</span>
+            </div>
+            <button type="button" id="history-reopen-btn" class="btn-secondary btn-xs">Reopen in Editor</button>
+        </div>
+        <div class="history-detail-stats">
+            <span>${escapeHtml(formatHistoryTime(entry.timestamp))}</span>
+            <span>Runtime: ${escapeHtml(runtimeLabel)}</span>
+            ${memLabel ? `<span>Peak Mem: ${escapeHtml(memLabel)}</span>` : ''}
+        </div>
+        <div class="history-detail-block">
+            <label>Source Code</label>
+            <pre>${escapeHtml(entry.code)}</pre>
+        </div>
+        ${entry.stdin ? `<div class="history-detail-block"><label>Standard Input (stdin)</label><pre>${escapeHtml(entry.stdin)}</pre></div>` : ''}
+        <div class="history-detail-block">
+            <label>Standard Output (stdout)</label>
+            <pre>${escapeHtml(entry.stdout || '(empty)')}</pre>
+        </div>
+        ${entry.stderr ? `<div class="history-detail-block is-stderr"><label>Standard Error (stderr)</label><pre>${escapeHtml(entry.stderr)}</pre></div>` : ''}
+        ${entry.error ? `<div class="history-detail-block is-stderr"><label>Error</label><pre>${escapeHtml(entry.error)}</pre></div>` : ''}
+    `;
+
+    document.getElementById('history-reopen-btn').addEventListener('click', () => {
+        reopenHistoryEntry(entry);
+    });
+}
+
+function renderHistory() {
+    historySummaryEl.textContent = `${executionHistory.length} / ${MAX_HISTORY_ENTRIES} executions`;
+
+    if (executionHistory.length === 0) {
+        historyListEl.innerHTML = '<div class="welcome-msg">No executions recorded yet. Run code, grade test cases, compare, or benchmark to populate history.</div>';
+        renderHistoryDetail(null);
+        return;
+    }
+
+    historyListEl.innerHTML = '';
+    executionHistory.forEach((entry) => {
+        const item = document.createElement('div');
+        item.className = `history-item${entry.id === selectedHistoryId ? ' selected' : ''}`;
+        const badgeClass = historyStatusClass(entry.status);
+        const langLabel = Array.isArray(entry.solutions) && entry.solutions.length > 1
+            ? `${entry.language} (+${entry.solutions.length - 1})`
+            : entry.language;
+        const runtimeHtml = entry.runtimeMs !== null ? `<span>${entry.runtimeMs}ms</span>` : '';
+
+        item.innerHTML = `
+            <div class="history-item-main">
+                <div class="history-item-top">
+                    <span class="history-lang">${escapeHtml(langLabel)}</span>
+                    <span class="history-type">${escapeHtml(entry.type)}</span>
+                    <span class="case-badge ${badgeClass}">${escapeHtml(entry.status)}</span>
+                    ${runtimeHtml}
+                </div>
+                <div class="history-meta">${escapeHtml(formatHistoryTime(entry.timestamp))}</div>
+            </div>
+            <button type="button" class="remove-case-btn" title="Delete entry" aria-label="Delete entry">&times;</button>
+        `;
+
+        item.addEventListener('click', (e) => {
+            if (e.target.closest('.remove-case-btn')) return;
+            selectedHistoryId = entry.id;
+            renderHistory();
+        });
+
+        item.querySelector('.remove-case-btn').addEventListener('click', (e) => {
+            e.stopPropagation();
+            executionHistory = executionHistory.filter((h) => h.id !== entry.id);
+            if (selectedHistoryId === entry.id) {
+                selectedHistoryId = executionHistory[0]?.id || null;
+            }
+            saveHistory();
+            renderHistory();
+        });
+
+        historyListEl.appendChild(item);
+    });
+
+    const selected = executionHistory.find((h) => h.id === selectedHistoryId) || executionHistory[0];
+    if (selected) {
+        selectedHistoryId = selected.id;
+        renderHistoryDetail(selected);
+    }
+}
+
+clearHistoryBtn.addEventListener('click', () => {
+    if (executionHistory.length === 0) return;
+    if (!window.confirm('Clear all execution history?')) return;
+    executionHistory = [];
+    selectedHistoryId = null;
+    try {
+        localStorage.removeItem(HISTORY_STORAGE_KEY);
+    } catch {
+        // Ignore storage errors
+    }
+    renderHistory();
+});
+
+loadHistory();
+renderHistory();
