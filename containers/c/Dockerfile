@@ -1,6 +1,6 @@
 FROM alpine:3.19
 
-RUN apk add --no-cache gcc musl-dev && \
+RUN apk add --no-cache gcc musl-dev coreutils && \
     addgroup -S runner && adduser -S runner -G runner
 
 USER runner

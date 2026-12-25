@@ -126,16 +126,283 @@ const runBtn = document.getElementById('run-btn');
 const terminal = document.getElementById('terminal');
 const statusBadge = document.getElementById('status-badge');
 const statusText = document.getElementById('status-text');
+const addCaseBtn = document.getElementById('add-case-btn');
+const testCasesList = document.getElementById('test-cases-list');
+const testsSummary = document.getElementById('tests-summary');
+const rightTabs = document.querySelectorAll('.tab[data-panel]');
+const langTabs = document.querySelectorAll('#lang-tabs .tab[data-lang]');
+const loadTemplateBtn = document.getElementById('load-template-btn');
+const runCompareBtn = document.getElementById('run-compare-btn');
+const compareSummary = document.getElementById('compare-summary');
+const compareResultsEl = document.getElementById('compare-results');
+
+let activeLanguage = 'python';
+const languageBuffers = {
+    python: codeTemplates.python,
+    nodejs: '',
+    c: '',
+    cpp: '',
+    java: '',
+};
+
+let activeRightPanel = 'terminal';
+let testCases = [
+    { id: 1, input: 'OmniCode', expectedOutput: 'Hello, OmniCode! Welcome to OmniCode.', result: null }
+];
+let nextCaseId = 2;
+
+function getCodeMirrorMode(lang) {
+    if (lang === 'python') return 'python';
+    if (lang === 'c' || lang === 'cpp') return 'text/x-c++src';
+    if (lang === 'java') return 'text/x-java';
+    return 'javascript';
+}
+
+function updateLangTabIndicators() {
+    langTabs.forEach((tab) => {
+        const lang = tab.getAttribute('data-lang');
+        tab.classList.toggle('active', lang === activeLanguage);
+        tab.classList.toggle('has-code', Boolean(languageBuffers[lang] && languageBuffers[lang].trim()));
+    });
+}
+
+function switchLanguage(lang) {
+    if (!languageBuffers.hasOwnProperty(lang)) return;
+    languageBuffers[activeLanguage] = editor.getValue();
+    activeLanguage = lang;
+    langSelector.value = lang;
+    editor.setOption('mode', getCodeMirrorMode(lang));
+    editor.setValue(languageBuffers[lang] || '');
+    updateLangTabIndicators();
+}
+
+editor.on('change', () => {
+    languageBuffers[activeLanguage] = editor.getValue();
+    updateLangTabIndicators();
+});
+
+langTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+        const lang = tab.getAttribute('data-lang');
+        if (lang) switchLanguage(lang);
+    });
+});
+
+loadTemplateBtn.addEventListener('click', () => {
+    const tpl = codeTemplates[activeLanguage] || '';
+    editor.setValue(tpl);
+    languageBuffers[activeLanguage] = tpl;
+    updateLangTabIndicators();
+});
+
+function switchRightPanel(target) {
+    activeRightPanel = target;
+    rightTabs.forEach((t) => t.classList.toggle('active', t.getAttribute('data-panel') === target));
+    document.getElementById('panel-terminal').classList.toggle('active', target === 'terminal');
+    document.getElementById('panel-tests').classList.toggle('active', target === 'tests');
+    document.getElementById('panel-compare').classList.toggle('active', target === 'compare');
+    document.getElementById('panel-benchmark').classList.toggle('active', target === 'benchmark');
+}
+
+rightTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+        const target = tab.getAttribute('data-panel');
+        if (target) switchRightPanel(target);
+    });
+});
+
+function renderTestCases() {
+    testCasesList.innerHTML = '';
+    testCases.forEach((tc, idx) => {
+        const card = document.createElement('div');
+        const stateClass = tc.result ? (tc.result.passed ? 'passed' : 'failed') : '';
+        card.className = `test-case-card ${stateClass}`;
+
+        const badgeClass = tc.result ? (tc.result.passed ? 'pass' : 'fail') : 'pending';
+        const badgeText = tc.result ? (tc.result.passed ? 'PASS' : 'FAIL') : 'PENDING';
+        const runtimeHtml = tc.result ? `<span class="case-runtime">${tc.result.runtimeMs}ms</span>` : '';
+
+        let diffHtml = '';
+        if (tc.result) {
+            const actual = tc.result.actualOutput || '(empty)';
+            const expected = tc.expectedOutput || '(empty)';
+            const errMsg = [tc.result.error, tc.result.stderr].filter(Boolean).join('\n');
+            diffHtml = `
+                <div class="test-result-diff">
+                    <div class="diff-box">
+                        <div class="diff-box-label">Actual Output</div>
+                        <pre>${escapeHtml(actual)}</pre>
+                    </div>
+                    <div class="diff-box">
+                        <div class="diff-box-label">Expected Output</div>
+                        <pre>${escapeHtml(expected)}</pre>
+                    </div>
+                    ${errMsg ? `<div class="diff-error">${escapeHtml(errMsg)}</div>` : ''}
+                </div>
+            `;
+        }
+
+        card.innerHTML = `
+            <div class="test-case-header">
+                <div class="test-case-title">
+                    <span>Case #${idx + 1}</span>
+                    <span class="case-badge ${badgeClass}">${badgeText}</span>
+                    ${runtimeHtml}
+                </div>
+                <button type="button" class="remove-case-btn" title="Remove case" aria-label="Remove case">&times;</button>
+            </div>
+            <div class="test-case-grid">
+                <div class="test-field">
+                    <label>Input (stdin)</label>
+                    <textarea class="tc-input" placeholder="stdin...">${escapeHtml(tc.input)}</textarea>
+                </div>
+                <div class="test-field">
+                    <label>Expected Output (stdout)</label>
+                    <textarea class="tc-expected" placeholder="expected stdout...">${escapeHtml(tc.expectedOutput)}</textarea>
+                </div>
+            </div>
+            ${diffHtml}
+        `;
+
+        card.querySelector('.tc-input').addEventListener('input', (e) => {
+            tc.input = e.target.value;
+            tc.result = null;
+        });
+        card.querySelector('.tc-expected').addEventListener('input', (e) => {
+            tc.expectedOutput = e.target.value;
+            tc.result = null;
+        });
+        card.querySelector('.remove-case-btn').addEventListener('click', () => {
+            if (testCases.length <= 1) return;
+            testCases = testCases.filter((item) => item.id !== tc.id);
+            renderTestCases();
+        });
+
+        testCasesList.appendChild(card);
+    });
+}
+
+addCaseBtn.addEventListener('click', () => {
+    testCases.push({ id: nextCaseId++, input: '', expectedOutput: '', result: null });
+    renderTestCases();
+});
+
+renderTestCases();
 
 langSelector.addEventListener('change', (e) => {
-    const lang = e.target.value;
-    let mode = 'javascript';
-    if (lang === 'python') mode = 'python';
-    if (lang === 'c' || lang === 'cpp') mode = 'text/x-c++src';
-    if (lang === 'java') mode = 'text/x-java';
-    
-    editor.setOption('mode', mode);
-    editor.setValue(codeTemplates[lang]);
+    switchLanguage(e.target.value);
+});
+
+function renderCompareResults(results) {
+    const rowsHtml = results
+        .map((r) => {
+            const allPassed = r.passed === r.total;
+            const badgeClass = allPassed ? 'pass' : 'fail';
+            const totalMs = Math.round((r.compileMs + r.runMs) * 10) / 10;
+            return `
+                <tr>
+                    <td class="compare-lang-cell">${escapeHtml(r.language)}</td>
+                    <td><span class="case-badge ${badgeClass}">${r.passed} / ${r.total}</span></td>
+                    <td class="mono">${r.compileMs} ms</td>
+                    <td class="mono">${r.runMs} ms</td>
+                    <td class="mono">${totalMs} ms</td>
+                </tr>
+            `;
+        })
+        .join('');
+
+    const detailsHtml = results
+        .filter((r) => r.passed < r.total)
+        .map((r) => {
+            const failedCases = r.cases
+                .filter((c) => !c.passed)
+                .map((c) => {
+                    const errText = c.error || c.stderr || `Expected "${c.expectedOutput}", got "${c.actualOutput}"`;
+                    return `<div>Case #${c.index + 1}: ${escapeHtml(errText)}</div>`;
+                })
+                .join('');
+            return `
+                <div class="compare-detail-card failed">
+                    <strong>${escapeHtml(r.language.toUpperCase())} failures</strong>
+                    ${failedCases}
+                </div>
+            `;
+        })
+        .join('');
+
+    compareResultsEl.innerHTML = `
+        <table class="compare-table">
+            <thead>
+                <tr>
+                    <th>Language</th>
+                    <th>Tests Passed</th>
+                    <th>Compile Time</th>
+                    <th>Run Time</th>
+                    <th>Total</th>
+                </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+        </table>
+        ${detailsHtml ? `<div class="compare-details">${detailsHtml}</div>` : ''}
+    `;
+}
+
+async function runComparison() {
+    languageBuffers[activeLanguage] = editor.getValue();
+    const solutions = Object.entries(languageBuffers)
+        .filter(([, code]) => code && code.trim().length > 0)
+        .map(([language, code]) => ({ language, code }));
+
+    if (solutions.length === 0) {
+        compareSummary.className = 'tests-summary has-fail';
+        compareSummary.textContent = 'Write code in at least one language tab';
+        return;
+    }
+
+    setStatus('running', 'Comparing');
+    compareSummary.className = 'tests-summary';
+    compareSummary.textContent = `Running ${solutions.length} language(s) on ${testCases.length} test(s)...`;
+
+    const response = await fetch('/compare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            solutions,
+            testCases: testCases.map((tc) => ({
+                input: tc.input,
+                expectedOutput: tc.expectedOutput,
+            })),
+        }),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+        setStatus('error', 'Failed');
+        compareSummary.className = 'tests-summary has-fail';
+        compareSummary.textContent = data.error || 'Comparison failed';
+        return;
+    }
+
+    renderCompareResults(data.results);
+    const allLanguagesPassed = data.results.every((r) => r.passed === r.total);
+    setStatus(allLanguagesPassed ? 'success' : 'error', allLanguagesPassed ? 'Compared' : 'Partial');
+    compareSummary.className = `tests-summary ${allLanguagesPassed ? 'all-pass' : 'has-fail'}`;
+    compareSummary.textContent = `Compared ${data.results.length} language(s) • ${testCases.length} test(s)`;
+}
+
+runCompareBtn.addEventListener('click', async () => {
+    runCompareBtn.disabled = true;
+    runBtn.disabled = true;
+    try {
+        await runComparison();
+    } catch {
+        setStatus('error', 'Error');
+        compareSummary.className = 'tests-summary has-fail';
+        compareSummary.textContent = 'Network error: Could not reach the API.';
+    } finally {
+        runCompareBtn.disabled = false;
+        runBtn.disabled = false;
+    }
 });
 
 // Set initial system time for welcome messages
@@ -143,10 +410,9 @@ document.querySelectorAll('.sys-time').forEach(el => el.textContent = getSysTime
 
 runBtn.addEventListener('click', async () => {
     const code = editor.getValue();
-    const language = langSelector.value;
-    const input = document.getElementById('stdin-input').value;
-    
-    if (!code.trim()) return;
+    const language = activeLanguage;
+
+    if (activeRightPanel !== 'compare' && !code.trim()) return;
 
     // Update UI for loading state
     runBtn.disabled = true;
@@ -159,32 +425,75 @@ runBtn.addEventListener('click', async () => {
         document.head.appendChild(style);
     }
 
-    terminal.innerHTML = `<div class="welcome-msg"><span class="sys-time">${getSysTime()}</span> Container provisioning...</div>`;
     setStatus('running', 'Running');
-    
-    const startTime = performance.now();
 
     try {
-        const response = await fetch('/execute', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ language, code, input })
-        });
+        if (activeRightPanel === 'compare') {
+            await runComparison();
+        } else if (activeRightPanel === 'tests') {
+            testsSummary.className = 'tests-summary';
+            testsSummary.textContent = `Running ${testCases.length} test case(s)...`;
 
-        const result = await response.json();
-        const executionTime = (performance.now() - startTime).toFixed(0);
+            const response = await fetch('/grade', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    language,
+                    code,
+                    testCases: testCases.map((tc) => ({
+                        input: tc.input,
+                        expectedOutput: tc.expectedOutput,
+                    })),
+                }),
+            });
 
-        if (!response.ok) {
-            setStatus('error', 'Failed');
-            renderOutput(result.stdout, result.stderr, result.error || 'Execution failed', executionTime, result.source);
+            const data = await response.json();
+            if (!response.ok) {
+                setStatus('error', 'Failed');
+                testsSummary.className = 'tests-summary has-fail';
+                testsSummary.textContent = data.error || 'Grading failed';
+            } else {
+                const { passed, total, totalRuntimeMs } = data.summary;
+                data.results.forEach((res, idx) => {
+                    if (testCases[idx]) testCases[idx].result = res;
+                });
+                renderTestCases();
+
+                const allPassed = passed === total;
+                setStatus(allPassed ? 'success' : 'error', allPassed ? 'Passed' : 'Failed');
+                testsSummary.className = `tests-summary ${allPassed ? 'all-pass' : 'has-fail'}`;
+                testsSummary.textContent = `${passed} / ${total} Passed • ${totalRuntimeMs}ms`;
+            }
         } else {
-            setStatus('success', 'Success');
-            renderOutput(result.stdout, result.stderr, null, executionTime, result.source);
-        }
+            const input = document.getElementById('stdin-input').value;
+            terminal.innerHTML = `<div class="welcome-msg"><span class="sys-time">${getSysTime()}</span> Container provisioning...</div>`;
+            const startTime = performance.now();
 
+            const response = await fetch('/execute', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ language, code, input })
+            });
+
+            const result = await response.json();
+            const executionTime = (performance.now() - startTime).toFixed(0);
+
+            if (!response.ok) {
+                setStatus('error', 'Failed');
+                renderOutput(result.stdout, result.stderr, result.error || 'Execution failed', executionTime, result.source);
+            } else {
+                setStatus('success', 'Success');
+                renderOutput(result.stdout, result.stderr, null, executionTime, result.source);
+            }
+        }
     } catch (err) {
         setStatus('error', 'Error');
-        renderOutput('', '', 'Network error: Could not reach the API. Is it running?', '-', 'none');
+        if (activeRightPanel === 'tests') {
+            testsSummary.className = 'tests-summary has-fail';
+            testsSummary.textContent = 'Network error: Could not reach the API.';
+        } else {
+            renderOutput('', '', 'Network error: Could not reach the API. Is it running?', '-', 'none');
+        }
     } finally {
         runBtn.disabled = false;
         runBtn.innerHTML = '<svg class="run-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> <span>Execute</span>';
@@ -247,4 +556,282 @@ document.querySelectorAll('.pane').forEach(pane => {
         pane.style.setProperty('--mouse-x', `${x}px`);
         pane.style.setProperty('--mouse-y', `${y}px`);
     });
+});
+
+// Phase 4: Benchmark Mode
+const benchmarkBtn = document.getElementById('benchmark-btn');
+const benchModeGenBtn = document.getElementById('bench-mode-gen');
+const benchModeManualBtn = document.getElementById('bench-mode-manual');
+const benchGenConfig = document.getElementById('bench-gen-config');
+const benchManualConfig = document.getElementById('bench-manual-config');
+const benchManualList = document.getElementById('bench-manual-list');
+const benchAddManualBtn = document.getElementById('bench-add-manual');
+const benchSummary = document.getElementById('bench-summary');
+const benchResultsEl = document.getElementById('bench-results');
+
+let benchMode = 'generator';
+let manualBenchCases = [
+    { id: 1, n: 100, input: '100', expectedOutput: '' },
+    { id: 2, n: 1000, input: '1000', expectedOutput: '' },
+];
+let nextManualBenchId = 3;
+
+function renderManualBenchCases() {
+    benchManualList.innerHTML = '';
+    manualBenchCases.forEach((item) => {
+        const row = document.createElement('div');
+        row.className = 'bench-manual-row';
+        row.innerHTML = `
+            <input type="number" class="bm-n" value="${item.n}" placeholder="n" title="Input size n" />
+            <textarea class="bm-in" rows="2" placeholder="stdin...">${escapeHtml(item.input)}</textarea>
+            <textarea class="bm-exp" rows="2" placeholder="expected (optional)">${escapeHtml(item.expectedOutput)}</textarea>
+            <button type="button" class="remove-case-btn" title="Remove">&times;</button>
+        `;
+        row.querySelector('.bm-n').addEventListener('input', (e) => { item.n = Number(e.target.value) || 0; });
+        row.querySelector('.bm-in').addEventListener('input', (e) => { item.input = e.target.value; });
+        row.querySelector('.bm-exp').addEventListener('input', (e) => { item.expectedOutput = e.target.value; });
+        row.querySelector('.remove-case-btn').addEventListener('click', () => {
+            if (manualBenchCases.length <= 1) return;
+            manualBenchCases = manualBenchCases.filter((x) => x.id !== item.id);
+            renderManualBenchCases();
+        });
+        benchManualList.appendChild(row);
+    });
+}
+
+benchModeGenBtn.addEventListener('click', () => {
+    benchMode = 'generator';
+    benchModeGenBtn.classList.add('active');
+    benchModeManualBtn.classList.remove('active');
+    benchGenConfig.style.display = 'flex';
+    benchManualConfig.style.display = 'none';
+});
+
+benchModeManualBtn.addEventListener('click', () => {
+    benchMode = 'manual';
+    benchModeManualBtn.classList.add('active');
+    benchModeGenBtn.classList.remove('active');
+    benchGenConfig.style.display = 'none';
+    benchManualConfig.style.display = 'flex';
+});
+
+benchAddManualBtn.addEventListener('click', () => {
+    if (manualBenchCases.length >= 5) return;
+    const lastN = manualBenchCases[manualBenchCases.length - 1]?.n || 100;
+    manualBenchCases.push({ id: nextManualBenchId++, n: lastN * 10, input: '', expectedOutput: '' });
+    renderManualBenchCases();
+});
+
+renderManualBenchCases();
+
+const LANG_COLORS = {
+    python: '#a855f7',
+    nodejs: '#10b981',
+    c: '#3b82f6',
+    cpp: '#f59e0b',
+    java: '#ec4899',
+};
+
+function renderBenchmarkChart(sizes, results) {
+    const valid = results.filter((r) => r.status === 'ok');
+    if (valid.length === 0 || sizes.length === 0) return '';
+
+    const width = 560;
+    const height = 210;
+    const pad = { top: 20, right: 20, bottom: 34, left: 52 };
+    const plotW = width - pad.left - pad.right;
+    const plotH = height - pad.top - pad.bottom;
+
+    const maxMs = Math.max(...valid.map((r) => r.medianRunMs), 1);
+    const sortedSizes = [...new Set(sizes)].sort((a, b) => a - b);
+    const xPos = (n) => {
+        const idx = sortedSizes.indexOf(n);
+        if (sortedSizes.length === 1) return pad.left + plotW / 2;
+        return pad.left + (idx / (sortedSizes.length - 1)) * plotW;
+    };
+    const yPos = (ms) => pad.top + plotH - (ms / maxMs) * plotH;
+
+    const languages = [...new Set(results.map((r) => r.language))];
+    const gridLines = [0, 0.5, 1].map((f) => {
+        const y = pad.top + plotH * (1 - f);
+        const val = Math.round(maxMs * f * 10) / 10;
+        return `<line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="rgba(255,255,255,0.08)" />
+                <text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" fill="#94a3b8" font-size="10">${val}ms</text>`;
+    }).join('');
+
+    const xLabels = sortedSizes.map((n) => {
+        const x = xPos(n);
+        return `<text x="${x}" y="${height - 10}" text-anchor="middle" fill="#94a3b8" font-size="10">n=${n}</text>`;
+    }).join('');
+
+    const linesAndDots = languages.map((lang) => {
+        const color = LANG_COLORS[lang] || '#f8fafc';
+        const pts = sortedSizes
+            .map((n) => valid.find((r) => r.language === lang && r.n === n))
+            .filter(Boolean);
+        if (pts.length === 0) return '';
+        const poly = pts.map((p) => `${xPos(p.n)},${yPos(p.medianRunMs)}`).join(' ');
+        const dots = pts
+            .map((p) => `<circle cx="${xPos(p.n)}" cy="${yPos(p.medianRunMs)}" r="4" fill="${color}"><title>${lang} n=${p.n}: ${p.medianRunMs}ms</title></circle>`)
+            .join('');
+        return `<polyline fill="none" stroke="${color}" stroke-width="2.2" points="${poly}" />${dots}`;
+    }).join('');
+
+    const legend = languages.map((lang) => {
+        const color = LANG_COLORS[lang] || '#f8fafc';
+        return `<span class="legend-item"><span class="legend-swatch" style="background:${color}"></span>${escapeHtml(lang)}</span>`;
+    }).join('');
+
+    return `
+        <div class="bench-chart-card">
+            <div style="font-size:0.78rem; color:var(--text-muted); margin-bottom:0.4rem;">Median Run Time vs. n (in-container, ms)</div>
+            <svg viewBox="0 0 ${width} ${height}" style="width:100%; height:auto; display:block;">
+                ${gridLines}
+                ${xLabels}
+                ${linesAndDots}
+            </svg>
+            <div class="bench-chart-legend">${legend}</div>
+        </div>
+    `;
+}
+
+function renderBenchmarkResults(data) {
+    const { sizes, results, overallTimedOut } = data;
+
+    // Compute rank per n among status === 'ok' only
+    const ranks = new Map();
+    for (const n of sizes) {
+        const okForN = results
+            .filter((r) => r.n === n && r.status === 'ok')
+            .sort((a, b) => a.medianRunMs - b.medianRunMs);
+        okForN.forEach((r, idx) => ranks.set(`${r.language}:${r.n}`, `#${idx + 1}`));
+    }
+
+    const statusBadgeHtml = (r) => {
+        if (r.status === 'ok') return `<span class="case-badge pass">OK</span>`;
+        if (r.status === 'wrong_answer') return `<span class="case-badge warn" title="${escapeHtml(r.error || '')}">WRONG ANS</span>`;
+        if (r.status === 'timeout') return `<span class="case-badge fail">TIMEOUT</span>`;
+        if (r.status === 'oom') return `<span class="case-badge fail">OOM</span>`;
+        return `<span class="case-badge fail" title="${escapeHtml(r.error || '')}">ERROR</span>`;
+    };
+
+    const rowsHtml = results.map((r) => {
+        const rank = ranks.get(`${r.language}:${r.n}`) || '—';
+        const memMb = r.peakMemKb ? `${(r.peakMemKb / 1024).toFixed(1)} MB` : '—';
+        const isOk = r.status === 'ok';
+        return `
+            <tr>
+                <td class="compare-lang-cell">${escapeHtml(r.language)}</td>
+                <td class="mono">${r.n}</td>
+                <td>${statusBadgeHtml(r)}</td>
+                <td class="mono">${r.compileMs} ms</td>
+                <td class="mono">${isOk ? `${r.medianRunMs} ms` : '—'}</td>
+                <td class="mono">${isOk ? `${r.minRunMs} ms` : '—'}</td>
+                <td class="mono">${isOk ? `${r.maxRunMs} ms` : '—'}</td>
+                <td class="mono">${memMb}</td>
+                <td class="mono">${rank}</td>
+            </tr>
+        `;
+    }).join('');
+
+    const failuresHtml = results
+        .filter((r) => r.status !== 'ok')
+        .map((r) => `<div class="compare-detail-card failed"><strong>${escapeHtml(r.language.toUpperCase())} (n=${r.n}) — ${r.status.toUpperCase()}</strong>: ${escapeHtml(r.error || r.stderr || 'Failed')}</div>`)
+        .join('');
+
+    const noticeHtml = overallTimedOut
+        ? `<div class="sys-err">Overall benchmark time limit (90s) reached; partial results shown.</div>`
+        : '';
+
+    benchResultsEl.innerHTML = `
+        ${noticeHtml}
+        ${renderBenchmarkChart(sizes, results)}
+        <table class="compare-table">
+            <thead>
+                <tr>
+                    <th>Lang</th>
+                    <th>n</th>
+                    <th>Status</th>
+                    <th>Compile</th>
+                    <th>Median</th>
+                    <th>Min</th>
+                    <th>Max</th>
+                    <th>Peak Mem</th>
+                    <th>Rank</th>
+                </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+        </table>
+        ${failuresHtml ? `<div class="compare-details">${failuresHtml}</div>` : ''}
+    `;
+}
+
+async function runBenchmark() {
+    languageBuffers[activeLanguage] = editor.getValue();
+    const solutions = Object.entries(languageBuffers)
+        .filter(([, code]) => code && code.trim().length > 0)
+        .map(([language, code]) => ({ language, code }));
+
+    if (solutions.length === 0) {
+        benchSummary.className = 'tests-summary has-fail';
+        benchSummary.textContent = 'Write code in at least one language tab';
+        return;
+    }
+
+    const payload = { solutions, mode: benchMode };
+    if (benchMode === 'generator') {
+        const sizes = document.getElementById('bench-sizes').value
+            .split(',')
+            .map((s) => Number(s.trim()))
+            .filter((n) => Number.isFinite(n) && n > 0);
+        payload.generator = {
+            language: 'python',
+            code: document.getElementById('bench-gen-code').value,
+            sizes,
+        };
+    } else {
+        payload.cases = manualBenchCases.map((c) => ({
+            n: c.n,
+            input: c.input,
+            expectedOutput: c.expectedOutput,
+        }));
+    }
+
+    setStatus('running', 'Benchmarking');
+    benchSummary.className = 'tests-summary';
+    benchSummary.textContent = `Benchmarking ${solutions.length} language(s) sequentially...`;
+    benchmarkBtn.disabled = true;
+    runBtn.disabled = true;
+
+    try {
+        const response = await fetch('/benchmark', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            setStatus('error', 'Failed');
+            benchSummary.className = 'tests-summary has-fail';
+            benchSummary.textContent = data.error || 'Benchmark failed';
+            return;
+        }
+        renderBenchmarkResults(data);
+        const allOk = data.results.every((r) => r.status === 'ok');
+        setStatus(allOk ? 'success' : 'error', allOk ? 'Benchmarked' : 'Issues');
+        benchSummary.className = `tests-summary ${allOk ? 'all-pass' : 'has-fail'}`;
+        benchSummary.textContent = `Done • ${data.results.length} cell(s) measured`;
+    } catch {
+        setStatus('error', 'Error');
+        benchSummary.className = 'tests-summary has-fail';
+        benchSummary.textContent = 'Network error: Could not reach the API.';
+    } finally {
+        benchmarkBtn.disabled = false;
+        runBtn.disabled = false;
+    }
+}
+
+benchmarkBtn.addEventListener('click', () => {
+    switchRightPanel('benchmark');
+    runBenchmark();
 });
