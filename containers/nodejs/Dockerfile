@@ -1,6 +1,7 @@
 FROM node:20-alpine
 
-RUN addgroup -S runner && adduser -S runner -G runner
+RUN apk add --no-cache coreutils && \
+    addgroup -S runner && adduser -S runner -G runner
 USER runner
 
 WORKDIR /app

@@ -64,17 +64,21 @@
         
         <main>
             <div class="pane glass-panel editor-wrapper slide-in-left">
-                <div class="pane-header">
+                <div class="pane-header editor-tabs-header">
                     <div class="window-controls">
                         <span class="dot close"></span>
                         <span class="dot minimize"></span>
                         <span class="dot maximize"></span>
                     </div>
-                    <div class="tab active">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-                        main.code
+                    <div class="lang-tabs" id="lang-tabs">
+                        <div class="tab active has-code" data-lang="python" role="button" tabindex="0"><span class="lang-dot"></span>Python</div>
+                        <div class="tab" data-lang="nodejs" role="button" tabindex="0"><span class="lang-dot"></span>Node.js</div>
+                        <div class="tab" data-lang="c" role="button" tabindex="0"><span class="lang-dot"></span>C</div>
+                        <div class="tab" data-lang="cpp" role="button" tabindex="0"><span class="lang-dot"></span>C++</div>
+                        <div class="tab" data-lang="java" role="button" tabindex="0"><span class="lang-dot"></span>Java</div>
                     </div>
                     <div class="spacer"></div>
+                    <button id="load-template-btn" type="button" class="btn-secondary btn-xs" title="Load starter template for current language">Template</button>
                 </div>
                 <div class="editor-container">
                     <textarea id="code-editor" aria-label="Code Editor"></textarea>
@@ -95,6 +99,10 @@
                     <div class="tab" data-panel="tests" role="button" tabindex="0">
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 11 12 14 22 4"></polyline><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path></svg>
                         Test Cases
+                    </div>
+                    <div class="tab" data-panel="compare" role="button" tabindex="0">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
+                        Compare
                     </div>
                     <div class="spacer"></div>
                     <span id="status-badge" class="status-badge idle">
@@ -125,6 +133,18 @@
                         <div id="tests-summary" class="tests-summary">Add cases and click Execute</div>
                     </div>
                     <div id="test-cases-list" class="test-cases-list"></div>
+                </div>
+                <div id="panel-compare" class="panel-content">
+                    <div class="tests-toolbar">
+                        <button id="run-compare-btn" type="button" class="btn-secondary">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+                            Compare Filled Tabs
+                        </button>
+                        <div id="compare-summary" class="tests-summary">Fill 1+ language tabs &amp; run</div>
+                    </div>
+                    <div id="compare-results" class="compare-results">
+                        <div class="welcome-msg">Write solutions in one or more language tabs, define test cases, and click <strong>Compare Filled Tabs</strong> (or <strong>Execute</strong>). Timings are measured inside each container without caching.</div>
+                    </div>
                 </div>
             </div>
         </main>

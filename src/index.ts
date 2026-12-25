@@ -29,16 +29,45 @@ const TMPFS_SPEC = '/tmp:rw,exec,nosuid,nodev,size=32m';
 interface LanguageConfig {
     fileName: string;
     image: string;
+    timedShellCmd: string;
 }
 
 const LANGUAGE_MAP: Record<string, LanguageConfig> = {
-    python: { fileName: 'main.py', image: 'polyglot-runner-python:latest' },
-    nodejs: { fileName: 'main.js', image: 'polyglot-runner-nodejs:latest' },
-    javascript: { fileName: 'main.js', image: 'polyglot-runner-nodejs:latest' },
-    c: { fileName: 'main.c', image: 'polyglot-runner-c:latest' },
-    cpp: { fileName: 'main.cpp', image: 'polyglot-runner-cpp:latest' },
-    'c++': { fileName: 'main.cpp', image: 'polyglot-runner-cpp:latest' },
-    java: { fileName: 'Main.java', image: 'polyglot-runner-java:latest' },
+    python: {
+        fileName: 'main.py',
+        image: 'polyglot-runner-python:latest',
+        timedShellCmd: 'T0=$(date +%s%N); T1=$T0; python /code/main.py; RC=$?; T2=$(date +%s%N); echo "__OMNICODE_TIMING__:$T0:$T1:$T2" >&2; exit $RC',
+    },
+    nodejs: {
+        fileName: 'main.js',
+        image: 'polyglot-runner-nodejs:latest',
+        timedShellCmd: 'T0=$(date +%s%N); T1=$T0; node /code/main.js; RC=$?; T2=$(date +%s%N); echo "__OMNICODE_TIMING__:$T0:$T1:$T2" >&2; exit $RC',
+    },
+    javascript: {
+        fileName: 'main.js',
+        image: 'polyglot-runner-nodejs:latest',
+        timedShellCmd: 'T0=$(date +%s%N); T1=$T0; node /code/main.js; RC=$?; T2=$(date +%s%N); echo "__OMNICODE_TIMING__:$T0:$T1:$T2" >&2; exit $RC',
+    },
+    c: {
+        fileName: 'main.c',
+        image: 'polyglot-runner-c:latest',
+        timedShellCmd: 'T0=$(date +%s%N); gcc -O2 /code/main.c -o /tmp/a.out; RC=$?; T1=$(date +%s%N); if [ $RC -eq 0 ]; then /tmp/a.out; RC=$?; fi; T2=$(date +%s%N); echo "__OMNICODE_TIMING__:$T0:$T1:$T2" >&2; exit $RC',
+    },
+    cpp: {
+        fileName: 'main.cpp',
+        image: 'polyglot-runner-cpp:latest',
+        timedShellCmd: 'T0=$(date +%s%N); g++ -O2 /code/main.cpp -o /tmp/a.out; RC=$?; T1=$(date +%s%N); if [ $RC -eq 0 ]; then /tmp/a.out; RC=$?; fi; T2=$(date +%s%N); echo "__OMNICODE_TIMING__:$T0:$T1:$T2" >&2; exit $RC',
+    },
+    'c++': {
+        fileName: 'main.cpp',
+        image: 'polyglot-runner-cpp:latest',
+        timedShellCmd: 'T0=$(date +%s%N); g++ -O2 /code/main.cpp -o /tmp/a.out; RC=$?; T1=$(date +%s%N); if [ $RC -eq 0 ]; then /tmp/a.out; RC=$?; fi; T2=$(date +%s%N); echo "__OMNICODE_TIMING__:$T0:$T1:$T2" >&2; exit $RC',
+    },
+    java: {
+        fileName: 'Main.java',
+        image: 'polyglot-runner-java:latest',
+        timedShellCmd: 'T0=$(date +%s%N); javac -d /tmp /code/Main.java; RC=$?; T1=$(date +%s%N); if [ $RC -eq 0 ]; then java -cp /tmp Main; RC=$?; fi; T2=$(date +%s%N); echo "__OMNICODE_TIMING__:$T0:$T1:$T2" >&2; exit $RC',
+    },
 };
 
 // Ensure base temp directory exists locally with traversable permissions
@@ -59,6 +88,18 @@ interface DockerRunResult {
     timedOut: boolean;
     outputTruncated: boolean;
     spawnError: string | null;
+    compileMs: number;
+    runMs: number;
+}
+
+function nsDiffToMs(startNs: string, endNs: string): number {
+    try {
+        const diff = BigInt(endNs) - BigInt(startNs);
+        if (diff <= 0n) return 0;
+        return Math.round(Number(diff) / 1e5) / 10; // 0.1ms precision
+    } catch {
+        return 0;
+    }
 }
 
 function runInDocker(
@@ -66,7 +107,8 @@ function runInDocker(
     hostRunDir: string,
     runnerImage: string,
     containerFilePath: string,
-    input: string
+    input: string,
+    timedShellCmd?: string
 ): Promise<DockerRunResult> {
     return new Promise((resolve) => {
         const dockerArgs = [
@@ -83,9 +125,13 @@ function runInDocker(
             '--read-only',
             '--tmpfs', TMPFS_SPEC,
             '-v', `${hostRunDir}:/code:ro`,
-            runnerImage,
-            containerFilePath,
         ];
+
+        if (timedShellCmd) {
+            dockerArgs.push('--entrypoint', 'sh', runnerImage, '-c', timedShellCmd);
+        } else {
+            dockerArgs.push(runnerImage, containerFilePath);
+        }
 
         const child = spawn('docker', dockerArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
 
@@ -154,6 +200,17 @@ function runInDocker(
 
             let stdout = Buffer.concat(stdoutChunks).toString('utf8').trim();
             let stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
+            let compileMs = 0;
+            let runMs = 0;
+
+            if (timedShellCmd) {
+                const match = stderr.match(/__OMNICODE_TIMING__:(\d+):(\d+):(\d+)/);
+                if (match) {
+                    compileMs = nsDiffToMs(match[1], match[2]);
+                    runMs = nsDiffToMs(match[2], match[3]);
+                    stderr = stderr.replace(/\n?__OMNICODE_TIMING__:\d+:\d+:\d+\s*/g, '').trim();
+                }
+            }
 
             if (outputTruncated) {
                 const notice = `\n[Output truncated at ${MAX_OUTPUT_BYTES / 1024}KB limit]`;
@@ -168,6 +225,8 @@ function runInDocker(
                 timedOut,
                 outputTruncated,
                 spawnError,
+                compileMs,
+                runMs,
             });
         };
 
@@ -189,13 +248,16 @@ interface ExecuteOutcome {
     stderr: string;
     error: string | null;
     runtimeMs: number;
+    compileMs: number;
+    runMs: number;
 }
 
 async function executeCode(
     language: string,
     code: string,
     stdinInput: string,
-    useCache = true
+    useCache = true,
+    measureTiming = false
 ): Promise<ExecuteOutcome> {
     const langConfig = LANGUAGE_MAP[String(language).toLowerCase()];
     if (!langConfig) {
@@ -207,6 +269,8 @@ async function executeCode(
             stderr: '',
             error: 'Unsupported language',
             runtimeMs: 0,
+            compileMs: 0,
+            runMs: 0,
         };
     }
 
@@ -228,6 +292,8 @@ async function executeCode(
                     stderr: parsed.stderr ?? '',
                     error: null,
                     runtimeMs: parsed.runtimeMs ?? 0,
+                    compileMs: 0,
+                    runMs: 0,
                 };
             }
         } catch (e) {
@@ -259,7 +325,8 @@ async function executeCode(
             hostRunDir,
             langConfig.image,
             containerFilePath,
-            stdinInput
+            stdinInput,
+            measureTiming ? langConfig.timedShellCmd : undefined
         );
         const runtimeMs = Math.round(performance.now() - startTime);
 
@@ -272,6 +339,8 @@ async function executeCode(
                 stderr: runResult.stderr,
                 error: `Failed to start container: ${runResult.spawnError}`,
                 runtimeMs,
+                compileMs: runResult.compileMs,
+                runMs: runResult.runMs,
             };
         }
 
@@ -284,6 +353,8 @@ async function executeCode(
                 stderr: runResult.stderr,
                 error: `Execution timed out after ${EXEC_TIMEOUT_MS / 1000}s`,
                 runtimeMs,
+                compileMs: runResult.compileMs,
+                runMs: runResult.runMs,
             };
         }
 
@@ -296,6 +367,8 @@ async function executeCode(
                 stderr: runResult.stderr,
                 error: `Output exceeded ${MAX_OUTPUT_BYTES / 1024}KB limit`,
                 runtimeMs,
+                compileMs: runResult.compileMs,
+                runMs: runResult.runMs,
             };
         }
 
@@ -308,6 +381,8 @@ async function executeCode(
                 stderr: runResult.stderr,
                 error: `Process exited with code ${runResult.exitCode}`,
                 runtimeMs,
+                compileMs: runResult.compileMs,
+                runMs: runResult.runMs,
             };
         }
 
@@ -334,6 +409,8 @@ async function executeCode(
             stderr: runResult.stderr,
             error: null,
             runtimeMs,
+            compileMs: runResult.compileMs,
+            runMs: runResult.runMs,
         };
     } finally {
         await fs.rm(localRunDir, { recursive: true, force: true }).catch((err) => {
@@ -424,6 +501,83 @@ app.post('/grade', async (req, res) => {
     } catch (error: any) {
         console.error('CRITICAL: Server grading error', error);
         return res.status(500).json({ error: 'Server grading failed', details: error.message });
+    }
+});
+
+app.post('/compare', async (req, res) => {
+    const { solutions, testCases } = req.body;
+    if (!Array.isArray(solutions) || solutions.length === 0) {
+        return res.status(400).json({ error: 'At least one language solution is required' });
+    }
+    if (solutions.length > 5) {
+        return res.status(400).json({ error: 'Maximum 5 solutions allowed per comparison' });
+    }
+    if (!Array.isArray(testCases) || testCases.length === 0) {
+        return res.status(400).json({ error: 'At least one test case is required' });
+    }
+    if (testCases.length > 20) {
+        return res.status(400).json({ error: 'Maximum 20 test cases allowed per request' });
+    }
+
+    for (const sol of solutions) {
+        if (!sol?.language || typeof sol?.code !== 'string' || !sol.code.trim()) {
+            return res.status(400).json({ error: 'Each solution must include a language and non-empty code' });
+        }
+        if (!LANGUAGE_MAP[String(sol.language).toLowerCase()]) {
+            return res.status(400).json({ error: `Unsupported language: ${sol.language}` });
+        }
+    }
+
+    try {
+        const results = await Promise.all(
+            solutions.map(async (sol: { language: string; code: string }) => {
+                let passedCount = 0;
+                let totalCompileMs = 0;
+                let totalRunMs = 0;
+                const cases = [];
+
+                for (let i = 0; i < testCases.length; i++) {
+                    const tc = testCases[i] || {};
+                    const tcInput = typeof tc.input === 'string' ? tc.input : '';
+                    const expectedOutput = typeof tc.expectedOutput === 'string' ? tc.expectedOutput : '';
+
+                    // Never use cached results for comparison timings
+                    const outcome = await executeCode(sol.language, sol.code, tcInput, false, true);
+                    const passed =
+                        outcome.ok &&
+                        normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput);
+
+                    if (passed) passedCount++;
+                    totalCompileMs += outcome.compileMs;
+                    totalRunMs += outcome.runMs;
+
+                    cases.push({
+                        index: i,
+                        passed,
+                        actualOutput: outcome.stdout,
+                        expectedOutput,
+                        stderr: outcome.stderr,
+                        error: outcome.error,
+                        compileMs: outcome.compileMs,
+                        runMs: outcome.runMs,
+                    });
+                }
+
+                return {
+                    language: sol.language,
+                    passed: passedCount,
+                    total: testCases.length,
+                    compileMs: Math.round(totalCompileMs * 10) / 10,
+                    runMs: Math.round(totalRunMs * 10) / 10,
+                    cases,
+                };
+            })
+        );
+
+        return res.json({ results });
+    } catch (error: any) {
+        console.error('CRITICAL: Server comparison error', error);
+        return res.status(500).json({ error: 'Server comparison failed', details: error.message });
     }
 });
 

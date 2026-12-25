@@ -130,12 +130,70 @@ const addCaseBtn = document.getElementById('add-case-btn');
 const testCasesList = document.getElementById('test-cases-list');
 const testsSummary = document.getElementById('tests-summary');
 const rightTabs = document.querySelectorAll('.tab[data-panel]');
+const langTabs = document.querySelectorAll('#lang-tabs .tab[data-lang]');
+const loadTemplateBtn = document.getElementById('load-template-btn');
+const runCompareBtn = document.getElementById('run-compare-btn');
+const compareSummary = document.getElementById('compare-summary');
+const compareResultsEl = document.getElementById('compare-results');
+
+let activeLanguage = 'python';
+const languageBuffers = {
+    python: codeTemplates.python,
+    nodejs: '',
+    c: '',
+    cpp: '',
+    java: '',
+};
 
 let activeRightPanel = 'terminal';
 let testCases = [
     { id: 1, input: 'OmniCode', expectedOutput: 'Hello, OmniCode! Welcome to OmniCode.', result: null }
 ];
 let nextCaseId = 2;
+
+function getCodeMirrorMode(lang) {
+    if (lang === 'python') return 'python';
+    if (lang === 'c' || lang === 'cpp') return 'text/x-c++src';
+    if (lang === 'java') return 'text/x-java';
+    return 'javascript';
+}
+
+function updateLangTabIndicators() {
+    langTabs.forEach((tab) => {
+        const lang = tab.getAttribute('data-lang');
+        tab.classList.toggle('active', lang === activeLanguage);
+        tab.classList.toggle('has-code', Boolean(languageBuffers[lang] && languageBuffers[lang].trim()));
+    });
+}
+
+function switchLanguage(lang) {
+    if (!languageBuffers.hasOwnProperty(lang)) return;
+    languageBuffers[activeLanguage] = editor.getValue();
+    activeLanguage = lang;
+    langSelector.value = lang;
+    editor.setOption('mode', getCodeMirrorMode(lang));
+    editor.setValue(languageBuffers[lang] || '');
+    updateLangTabIndicators();
+}
+
+editor.on('change', () => {
+    languageBuffers[activeLanguage] = editor.getValue();
+    updateLangTabIndicators();
+});
+
+langTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+        const lang = tab.getAttribute('data-lang');
+        if (lang) switchLanguage(lang);
+    });
+});
+
+loadTemplateBtn.addEventListener('click', () => {
+    const tpl = codeTemplates[activeLanguage] || '';
+    editor.setValue(tpl);
+    languageBuffers[activeLanguage] = tpl;
+    updateLangTabIndicators();
+});
 
 rightTabs.forEach((tab) => {
     tab.addEventListener('click', () => {
@@ -145,6 +203,7 @@ rightTabs.forEach((tab) => {
         rightTabs.forEach((t) => t.classList.toggle('active', t === tab));
         document.getElementById('panel-terminal').classList.toggle('active', target === 'terminal');
         document.getElementById('panel-tests').classList.toggle('active', target === 'tests');
+        document.getElementById('panel-compare').classList.toggle('active', target === 'compare');
     });
 });
 
@@ -227,14 +286,119 @@ addCaseBtn.addEventListener('click', () => {
 renderTestCases();
 
 langSelector.addEventListener('change', (e) => {
-    const lang = e.target.value;
-    let mode = 'javascript';
-    if (lang === 'python') mode = 'python';
-    if (lang === 'c' || lang === 'cpp') mode = 'text/x-c++src';
-    if (lang === 'java') mode = 'text/x-java';
-    
-    editor.setOption('mode', mode);
-    editor.setValue(codeTemplates[lang]);
+    switchLanguage(e.target.value);
+});
+
+function renderCompareResults(results) {
+    const rowsHtml = results
+        .map((r) => {
+            const allPassed = r.passed === r.total;
+            const badgeClass = allPassed ? 'pass' : 'fail';
+            const totalMs = Math.round((r.compileMs + r.runMs) * 10) / 10;
+            return `
+                <tr>
+                    <td class="compare-lang-cell">${escapeHtml(r.language)}</td>
+                    <td><span class="case-badge ${badgeClass}">${r.passed} / ${r.total}</span></td>
+                    <td class="mono">${r.compileMs} ms</td>
+                    <td class="mono">${r.runMs} ms</td>
+                    <td class="mono">${totalMs} ms</td>
+                </tr>
+            `;
+        })
+        .join('');
+
+    const detailsHtml = results
+        .filter((r) => r.passed < r.total)
+        .map((r) => {
+            const failedCases = r.cases
+                .filter((c) => !c.passed)
+                .map((c) => {
+                    const errText = c.error || c.stderr || `Expected "${c.expectedOutput}", got "${c.actualOutput}"`;
+                    return `<div>Case #${c.index + 1}: ${escapeHtml(errText)}</div>`;
+                })
+                .join('');
+            return `
+                <div class="compare-detail-card failed">
+                    <strong>${escapeHtml(r.language.toUpperCase())} failures</strong>
+                    ${failedCases}
+                </div>
+            `;
+        })
+        .join('');
+
+    compareResultsEl.innerHTML = `
+        <table class="compare-table">
+            <thead>
+                <tr>
+                    <th>Language</th>
+                    <th>Tests Passed</th>
+                    <th>Compile Time</th>
+                    <th>Run Time</th>
+                    <th>Total</th>
+                </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+        </table>
+        ${detailsHtml ? `<div class="compare-details">${detailsHtml}</div>` : ''}
+    `;
+}
+
+async function runComparison() {
+    languageBuffers[activeLanguage] = editor.getValue();
+    const solutions = Object.entries(languageBuffers)
+        .filter(([, code]) => code && code.trim().length > 0)
+        .map(([language, code]) => ({ language, code }));
+
+    if (solutions.length === 0) {
+        compareSummary.className = 'tests-summary has-fail';
+        compareSummary.textContent = 'Write code in at least one language tab';
+        return;
+    }
+
+    setStatus('running', 'Comparing');
+    compareSummary.className = 'tests-summary';
+    compareSummary.textContent = `Running ${solutions.length} language(s) on ${testCases.length} test(s)...`;
+
+    const response = await fetch('/compare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            solutions,
+            testCases: testCases.map((tc) => ({
+                input: tc.input,
+                expectedOutput: tc.expectedOutput,
+            })),
+        }),
+    });
+
+    const data = await response.json();
+    if (!response.ok) {
+        setStatus('error', 'Failed');
+        compareSummary.className = 'tests-summary has-fail';
+        compareSummary.textContent = data.error || 'Comparison failed';
+        return;
+    }
+
+    renderCompareResults(data.results);
+    const allLanguagesPassed = data.results.every((r) => r.passed === r.total);
+    setStatus(allLanguagesPassed ? 'success' : 'error', allLanguagesPassed ? 'Compared' : 'Partial');
+    compareSummary.className = `tests-summary ${allLanguagesPassed ? 'all-pass' : 'has-fail'}`;
+    compareSummary.textContent = `Compared ${data.results.length} language(s) • ${testCases.length} test(s)`;
+}
+
+runCompareBtn.addEventListener('click', async () => {
+    runCompareBtn.disabled = true;
+    runBtn.disabled = true;
+    try {
+        await runComparison();
+    } catch {
+        setStatus('error', 'Error');
+        compareSummary.className = 'tests-summary has-fail';
+        compareSummary.textContent = 'Network error: Could not reach the API.';
+    } finally {
+        runCompareBtn.disabled = false;
+        runBtn.disabled = false;
+    }
 });
 
 // Set initial system time for welcome messages
@@ -242,9 +406,9 @@ document.querySelectorAll('.sys-time').forEach(el => el.textContent = getSysTime
 
 runBtn.addEventListener('click', async () => {
     const code = editor.getValue();
-    const language = langSelector.value;
+    const language = activeLanguage;
 
-    if (!code.trim()) return;
+    if (activeRightPanel !== 'compare' && !code.trim()) return;
 
     // Update UI for loading state
     runBtn.disabled = true;
@@ -260,7 +424,9 @@ runBtn.addEventListener('click', async () => {
     setStatus('running', 'Running');
 
     try {
-        if (activeRightPanel === 'tests') {
+        if (activeRightPanel === 'compare') {
+            await runComparison();
+        } else if (activeRightPanel === 'tests') {
             testsSummary.className = 'tests-summary';
             testsSummary.textContent = `Running ${testCases.length} test case(s)...`;
 

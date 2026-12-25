@@ -1,0 +1,113 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+const API_URL = process.env.API_URL || 'http://localhost:3001';
+
+async function postJson(path: string, body: unknown) {
+    const res = await fetch(`${API_URL}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    return { status: res.status, data };
+}
+
+test('executes all five languages with stdin', async () => {
+    const cases = [
+        {
+            language: 'python',
+            code: 'print("py:" + input().strip())',
+        },
+        {
+            language: 'nodejs',
+            code: 'const fs = require("fs"); console.log("js:" + fs.readFileSync(0, "utf8").trim());',
+        },
+        {
+            language: 'c',
+            code: '#include <stdio.h>\nint main(){ char s[64]; if(scanf("%63s", s)==1) printf("c:%s\\n", s); return 0; }',
+        },
+        {
+            language: 'cpp',
+            code: '#include <iostream>\n#include <string>\nint main(){ std::string s; std::cin >> s; std::cout << "cpp:" << s << "\\n"; return 0; }',
+        },
+        {
+            language: 'java',
+            code: 'import java.util.Scanner;\npublic class Main { public static void main(String[] a){ Scanner sc = new Scanner(System.in); System.out.println("java:" + sc.next()); } }',
+        },
+    ];
+
+    const expectedPrefix: Record<string, string> = {
+        python: 'py:ok',
+        nodejs: 'js:ok',
+        c: 'c:ok',
+        cpp: 'cpp:ok',
+        java: 'java:ok',
+    };
+
+    for (const c of cases) {
+        const { status, data } = await postJson('/execute', {
+            language: c.language,
+            code: c.code,
+            input: 'ok',
+        });
+        assert.equal(status, 200, `${c.language} failed: ${JSON.stringify(data)}`);
+        assert.equal(data.stdout, expectedPrefix[c.language]);
+        assert.equal(data.error, null);
+    }
+});
+
+test('enforces execution timeout', async () => {
+    const { status, data } = await postJson('/execute', {
+        language: 'python',
+        code: 'while True:\n    pass',
+    });
+    assert.equal(status, 400);
+    assert.match(data.error, /timed out/i);
+});
+
+test('enforces read-only filesystem and per-run directory isolation', async () => {
+    const { status: roStatus, data: roData } = await postJson('/execute', {
+        language: 'python',
+        code: 'open("/code/hack.txt", "w").write("x")',
+    });
+    assert.equal(roStatus, 400);
+    assert.match(roData.stderr, /Read-only file system|Permission denied/i);
+
+    const { status: isoStatus, data: isoData } = await postJson('/execute', {
+        language: 'python',
+        code: 'import os; print(sorted(os.listdir("/code")))',
+    });
+    assert.equal(isoStatus, 200);
+    assert.equal(isoData.stdout, "['main.py']");
+});
+
+test('enforces network isolation', async () => {
+    const { status, data } = await postJson('/execute', {
+        language: 'python',
+        code: 'import socket; s = socket.socket(); s.settimeout(2); s.connect(("1.1.1.1", 80))',
+    });
+    assert.equal(status, 400);
+    assert.match(data.stderr, /Network is unreachable|OSError|timed out/i);
+});
+
+test('compares languages with in-container timings', async () => {
+    const { status, data } = await postJson('/compare', {
+        solutions: [
+            { language: 'python', code: 'print(int(input()) * 2)' },
+            { language: 'c', code: '#include <stdio.h>\nint main(){ int x; scanf("%d", &x); printf("%d\\n", x*2); return 0; }' },
+        ],
+        testCases: [
+            { input: '5', expectedOutput: '10' },
+            { input: '12', expectedOutput: '24' },
+        ],
+    });
+    assert.equal(status, 200);
+    assert.equal(data.results.length, 2);
+    for (const r of data.results) {
+        assert.equal(r.passed, 2);
+        assert.equal(r.total, 2);
+        assert.equal(typeof r.compileMs, 'number');
+        assert.equal(typeof r.runMs, 'number');
+    }
+});
