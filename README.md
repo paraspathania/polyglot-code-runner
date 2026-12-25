@@ -12,6 +12,8 @@
 - **Multi-Language Comparison**: Separate editor tabs per language; run all filled tabs sequentially on the same test cases with in-container compile and run times (uncached).
 - **Benchmark Mode**: Supply increasing `n` inputs or a sandboxed generator script (`n = 100, 1,000, 10,000`), run 1 warm-up + 5 measured iterations per case, flag wrong answers/timeouts/OOMs, and plot median run time vs. `n` on a line chart.
 - **Redis Cache**: Caching single-run `POST /execute` results by content hash (internal network only).
+- **Ready-Made Sample Problems**: Load *Sort N Numbers*, *Sum of Squares*, or *Fibonacci* across all 5 languages + test cases + benchmark generator with one click.
+- **Rate Limiting & Optional Auth**: Sliding-window per-IP rate limiting (`RATE_LIMIT_MAX`) and optional `OMNICODE_API_KEY` guard (`Bearer` or `x-api-key`) for public hosting.
 - **Automation & Tests**: Lifecycle automation via `scripts/manage.sh` and integration tests in `src/test/sandbox.test.ts` (`npm test`).
 
 ## Project Structure

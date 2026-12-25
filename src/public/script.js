@@ -835,3 +835,80 @@ benchmarkBtn.addEventListener('click', () => {
     switchRightPanel('benchmark');
     runBenchmark();
 });
+
+// Ready-made sample problems (all 5 languages + test cases + benchmark generator)
+const PROBLEM_PRESETS = {
+    sort: {
+        solutions: {
+            python: `import sys\ndata = sys.stdin.read().split()\nn = int(data[0])\narr = sorted(map(int, data[1:n+1]))\nprint(arr[0], arr[-1])`,
+            nodejs: `const data = require('fs').readFileSync(0, 'utf8').trim().split(/\\s+/);\nconst n = Number(data[0]);\nconst arr = data.slice(1, n + 1).map(Number).sort((a, b) => a - b);\nconsole.log(arr[0], arr[arr.length - 1]);`,
+            c: `#include <stdio.h>\n#include <stdlib.h>\nint cmp(const void *a, const void *b){ return (*(int*)a - *(int*)b); }\nint main(){\n    int n; if (scanf("%d", &n) != 1) return 0;\n    int *a = malloc(sizeof(int) * n);\n    for (int i = 0; i < n; i++) scanf("%d", &a[i]);\n    qsort(a, n, sizeof(int), cmp);\n    printf("%d %d\\n", a[0], a[n-1]);\n    free(a);\n    return 0;\n}`,
+            cpp: `#include <iostream>\n#include <vector>\n#include <algorithm>\nint main(){\n    std::ios::sync_with_stdio(false);\n    std::cin.tie(nullptr);\n    int n; if (!(std::cin >> n)) return 0;\n    std::vector<int> a(n);\n    for (int i = 0; i < n; i++) std::cin >> a[i];\n    std::sort(a.begin(), a.end());\n    std::cout << a.front() << " " << a.back() << "\\n";\n    return 0;\n}`,
+            java: `import java.io.*;\nimport java.util.*;\npublic class Main {\n    public static void main(String[] args) throws Exception {\n        BufferedReader br = new BufferedReader(new InputStreamReader(System.in));\n        StringTokenizer st = new StringTokenizer(br.readLine());\n        int n = Integer.parseInt(st.nextToken());\n        int[] a = new int[n];\n        int idx = 0;\n        while (idx < n) {\n            while (!st.hasMoreTokens()) st = new StringTokenizer(br.readLine());\n            a[idx++] = Integer.parseInt(st.nextToken());\n        }\n        Arrays.sort(a);\n        System.out.println(a[0] + " " + a[n - 1]);\n    }\n}`
+        },
+        testCases: [
+            { input: '5\n5 1 4 2 3', expectedOutput: '1 5' },
+            { input: '3\n10 -2 7', expectedOutput: '-2 10' },
+        ],
+        sizes: '100, 1000, 10000',
+        generator: `import sys\nn = int(sys.stdin.read().strip())\nprint(n)\nprint(" ".join(str(i) for i in range(n, 0, -1)))`,
+    },
+    sum_squares: {
+        solutions: {
+            python: `n = int(input())\nprint(sum(i * i for i in range(1, n + 1)) % 1000000007)`,
+            nodejs: `const n = Number(require('fs').readFileSync(0, 'utf8').trim());\nlet s = 0n, MOD = 1000000007n;\nfor (let i = 1n; i <= BigInt(n); i++) s = (s + i * i) % MOD;\nconsole.log(s.toString());`,
+            c: `#include <stdio.h>\nint main(){\n    long long n, s = 0, mod = 1000000007;\n    scanf("%lld", &n);\n    for (long long i = 1; i <= n; i++) s = (s + i * i) % mod;\n    printf("%lld\\n", s);\n    return 0;\n}`,
+            cpp: `#include <iostream>\nint main(){\n    long long n, s = 0, mod = 1000000007;\n    std::cin >> n;\n    for (long long i = 1; i <= n; i++) s = (s + i * i) % mod;\n    std::cout << s << "\\n";\n    return 0;\n}`,
+            java: `import java.util.Scanner;\npublic class Main {\n    public static void main(String[] args) {\n        long n = new Scanner(System.in).nextLong();\n        long s = 0, mod = 1000000007L;\n        for (long i = 1; i <= n; i++) s = (s + i * i) % mod;\n        System.out.println(s);\n    }\n}`
+        },
+        testCases: [
+            { input: '3', expectedOutput: '14' },
+            { input: '10', expectedOutput: '385' },
+        ],
+        sizes: '1000, 10000, 100000',
+        generator: `import sys\nprint(sys.stdin.read().strip())`,
+    },
+    fibonacci: {
+        solutions: {
+            python: `n = int(input())\na, b = 0, 1\nfor _ in range(n):\n    a, b = b, (a + b) % 1000000007\nprint(a)`,
+            nodejs: `const n = Number(require('fs').readFileSync(0, 'utf8').trim());\nlet a = 0, b = 1, mod = 1000000007;\nfor (let i = 0; i < n; i++) { const t = (a + b) % mod; a = b; b = t; }\nconsole.log(a);`,
+            c: `#include <stdio.h>\nint main(){\n    int n; scanf("%d", &n);\n    long long a = 0, b = 1, mod = 1000000007;\n    for (int i = 0; i < n; i++) { long long t = (a + b) % mod; a = b; b = t; }\n    printf("%lld\\n", a);\n    return 0;\n}`,
+            cpp: `#include <iostream>\nint main(){\n    int n; std::cin >> n;\n    long long a = 0, b = 1, mod = 1000000007;\n    for (int i = 0; i < n; i++) { long long t = (a + b) % mod; a = b; b = t; }\n    std::cout << a << "\\n";\n    return 0;\n}`,
+            java: `import java.util.Scanner;\npublic class Main {\n    public static void main(String[] args) {\n        int n = new Scanner(System.in).nextInt();\n        long a = 0, b = 1, mod = 1000000007L;\n        for (int i = 0; i < n; i++) { long t = (a + b) % mod; a = b; b = t; }\n        System.out.println(a);\n    }\n}`
+        },
+        testCases: [
+            { input: '10', expectedOutput: '55' },
+            { input: '50', expectedOutput: '586268941' },
+        ],
+        sizes: '1000, 10000, 100000',
+        generator: `import sys\nprint(sys.stdin.read().strip())`,
+    },
+};
+
+const presetSelector = document.getElementById('preset-selector');
+presetSelector.addEventListener('change', (e) => {
+    const key = e.target.value;
+    const preset = PROBLEM_PRESETS[key];
+    if (!preset) return;
+
+    Object.entries(preset.solutions).forEach(([lang, code]) => {
+        languageBuffers[lang] = code;
+    });
+    editor.setValue(languageBuffers[activeLanguage] || '');
+    updateLangTabIndicators();
+
+    testCases = preset.testCases.map((tc, idx) => ({
+        id: idx + 1,
+        input: tc.input,
+        expectedOutput: tc.expectedOutput,
+        result: null,
+    }));
+    nextCaseId = testCases.length + 1;
+    renderTestCases();
+
+    document.getElementById('bench-sizes').value = preset.sizes;
+    document.getElementById('bench-gen-code').value = preset.generator;
+    testsSummary.className = 'tests-summary';
+    testsSummary.textContent = `Loaded "${key}" preset (${testCases.length} cases)`;
+    e.target.value = '';
+});

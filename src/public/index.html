@@ -46,6 +46,15 @@
             </div>
             <div class="controls">
                 <div class="select-wrapper">
+                    <select id="preset-selector" aria-label="Load Sample Problem">
+                        <option value="">Sample Problems...</option>
+                        <option value="sort">Sort N Numbers</option>
+                        <option value="sum_squares">Sum of Squares (1..n)</option>
+                        <option value="fibonacci">Fibonacci (n-th mod 1e9+7)</option>
+                    </select>
+                    <svg class="select-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"></polyline></svg>
+                </div>
+                <div class="select-wrapper">
                     <select id="language-selector" aria-label="Select Language">
                         <option value="python">Python 3.11</option>
                         <option value="nodejs">Node.js 20</option>
