@@ -22,6 +22,54 @@ export const redisClient = createClient({ url: process.env.REDIS_URL || 'redis:/
 redisClient.on('error', (err) => console.error('Redis Client Error', err));
 redisClient.connect().catch(console.error);
 
+const PROBE_CACHE_TTL_MS = 5_000;
+let cachedDockerProbe: { ok: boolean; checkedAt: number } | null = null;
+let cachedRedisProbe: { ok: boolean; checkedAt: number } | null = null;
+
+/**
+ * Lightweight, 5s-cached check of Docker daemon availability.
+ */
+export async function checkDockerReady(): Promise<boolean> {
+    const now = Date.now();
+    if (cachedDockerProbe && now - cachedDockerProbe.checkedAt < PROBE_CACHE_TTL_MS) {
+        return cachedDockerProbe.ok;
+    }
+    const ok = await new Promise<boolean>((resolve) => {
+        const child = spawn('docker', ['info', '--format', '{{.ServerVersion}}'], {
+            stdio: ['ignore', 'ignore', 'ignore'],
+        });
+        const timer = setTimeout(() => {
+            child.kill('SIGKILL');
+            resolve(false);
+        }, 2000);
+        child.on('error', () => { clearTimeout(timer); resolve(false); });
+        child.on('close', (code) => { clearTimeout(timer); resolve(code === 0); });
+    });
+    cachedDockerProbe = { ok, checkedAt: now };
+    return ok;
+}
+
+/**
+ * Lightweight, 5s-cached check of optional Redis cache/rate-limit store.
+ */
+export async function checkRedisReady(): Promise<boolean> {
+    const now = Date.now();
+    if (cachedRedisProbe && now - cachedRedisProbe.checkedAt < PROBE_CACHE_TTL_MS) {
+        return cachedRedisProbe.ok;
+    }
+    let ok = false;
+    if (redisClient.isReady) {
+        try {
+            const pong = await redisClient.ping();
+            ok = pong === 'PONG';
+        } catch {
+            ok = false;
+        }
+    }
+    cachedRedisProbe = { ok, checkedAt: now };
+    return ok;
+}
+
 // Ensure base temp directory exists locally with traversable permissions
 fs.mkdir(TEMP_DIR, { recursive: true, mode: 0o755 }).catch(console.error);
 

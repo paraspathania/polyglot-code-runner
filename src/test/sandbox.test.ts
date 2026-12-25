@@ -198,3 +198,33 @@ test('detects confirmed out-of-memory termination via Docker OOMKilled', async (
     assert.equal(oomRes.data.classification, 'Out of Memory');
     assert.match(oomRes.data.error, /Out of memory/i);
 });
+
+test('exposes /health and /ready without leaking sensitive info and preserves Redis execution cache', async () => {
+    const healthRes = await fetch(`${API_URL}/health`);
+    assert.equal(healthRes.status, 200);
+    const healthText = await healthRes.text();
+    const healthData = JSON.parse(healthText);
+    assert.equal(healthData.status, 'ok');
+    assert.equal(healthData.service, 'polyglot-api');
+    assert.equal(typeof healthData.uptimeSeconds, 'number');
+    assert.doesNotMatch(healthText, /redis:\/\/|HOST_TEMP_DIR|password|secret/i);
+
+    const readyRes = await fetch(`${API_URL}/ready`);
+    assert.equal(readyRes.status, 200);
+    const readyText = await readyRes.text();
+    const readyData = JSON.parse(readyText);
+    assert.equal(readyData.status, 'ready');
+    assert.equal(readyData.dependencies.docker, 'up');
+    assert.equal(readyData.dependencies.redis, 'up');
+    assert.doesNotMatch(readyText, /redis:\/\/|HOST_TEMP_DIR|password|secret/i);
+
+    // Verify Redis execution-result caching still works
+    const uniqueCode = `print("cache-check-${Date.now()}")`;
+    const firstRun = await postJson('/execute', { language: 'python', code: uniqueCode });
+    assert.equal(firstRun.status, 200);
+    assert.equal(firstRun.data.source, 'execution');
+
+    const secondRun = await postJson('/execute', { language: 'python', code: uniqueCode });
+    assert.equal(secondRun.status, 200);
+    assert.equal(secondRun.data.source, 'cache');
+});

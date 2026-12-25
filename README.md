@@ -61,6 +61,8 @@ bash scripts/manage.sh clean
 
 | Endpoint | Purpose |
 |---|---|
+| `GET /health` | Lightweight liveness probe (not rate-limited) |
+| `GET /ready` | Readiness probe checking Docker daemon (`503` if down) and optional Redis (`degraded` if down) |
 | `POST /execute` | Run a single `{ language, code, input }` snippet (Redis-cached) |
 | `POST /grade` | Grade `{ language, code, testCases }` and return per-case pass/fail + runtime |
 | `POST /compare` | Run `{ solutions, testCases }` sequentially with in-container `compileMs` & `runMs` |

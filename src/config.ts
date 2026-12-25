@@ -15,6 +15,12 @@ export const TMPFS_SPEC = '/tmp:rw,exec,nosuid,nodev,size=32m';
 export const MAX_CONCURRENT_CONTAINERS = 4;
 export const STALE_TEMP_MAX_AGE_MS = Number(process.env.STALE_TEMP_MAX_AGE_MS) || 60 * 60 * 1000; // 1 hour
 
+export const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS) || 60_000;
+export const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX) || 60;
+export const RATE_LIMIT_HEAVY_MAX = Number(process.env.RATE_LIMIT_HEAVY_MAX) || 15;
+export const RATE_LIMIT_MAX_KEYS = Number(process.env.RATE_LIMIT_MAX_KEYS) || 5_000;
+export const TRUST_PROXY = process.env.TRUST_PROXY || '';
+
 export interface LanguageConfig {
     fileName: string;
     image: string;

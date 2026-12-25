@@ -7,9 +7,16 @@ import {
     LANGUAGE_MAP,
     PORT,
 } from './config';
-import { authMiddleware, rateLimitMiddleware } from './middleware';
+import {
+    authMiddleware,
+    configureTrustProxy,
+    heavyRateLimitMiddleware,
+    rateLimitMiddleware,
+} from './middleware';
 import {
     BenchmarkCellResult,
+    checkDockerReady,
+    checkRedisReady,
     cleanupStaleTempDirs,
     executeCode,
     normalizeOutput,
@@ -18,8 +25,38 @@ import {
 } from './sandbox';
 
 const app = express();
+configureTrustProxy(app);
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
+
+// Health & readiness probes (intentionally excluded from execution rate limiting)
+app.get('/health', (_req, res) => {
+    return res.status(200).json({
+        status: 'ok',
+        service: 'polyglot-api',
+        uptimeSeconds: Math.floor(process.uptime()),
+    });
+});
+
+app.get('/ready', async (_req, res) => {
+    const [dockerUp, redisUp] = await Promise.all([checkDockerReady(), checkRedisReady()]);
+    if (!dockerUp) {
+        return res.status(503).json({
+            status: 'not_ready',
+            dependencies: {
+                docker: 'down',
+                redis: redisUp ? 'up' : 'degraded',
+            },
+        });
+    }
+    return res.status(200).json({
+        status: redisUp ? 'ready' : 'degraded',
+        dependencies: {
+            docker: 'up',
+            redis: redisUp ? 'up' : 'degraded',
+        },
+    });
+});
 
 // Serve static frontend files
 app.use(express.static(path.join(__dirname, '../public')));
@@ -42,7 +79,7 @@ app.post('/execute', authMiddleware, rateLimitMiddleware, async (req, res) => {
         });
     } catch (error: any) {
         console.error('CRITICAL: Server execution error', error);
-        return res.status(500).json({ error: 'Server Execution failed', details: error.message });
+        return res.status(500).json({ error: 'Server execution failed' });
     }
 });
 
@@ -103,11 +140,11 @@ app.post('/grade', authMiddleware, rateLimitMiddleware, async (req, res) => {
         });
     } catch (error: any) {
         console.error('CRITICAL: Server grading error', error);
-        return res.status(500).json({ error: 'Server grading failed', details: error.message });
+        return res.status(500).json({ error: 'Server grading failed' });
     }
 });
 
-app.post('/compare', authMiddleware, rateLimitMiddleware, async (req, res) => {
+app.post('/compare', authMiddleware, heavyRateLimitMiddleware, async (req, res) => {
     const { solutions, testCases } = req.body;
     if (!Array.isArray(solutions) || solutions.length === 0) {
         return res.status(400).json({ error: 'At least one language solution is required' });
@@ -182,11 +219,11 @@ app.post('/compare', authMiddleware, rateLimitMiddleware, async (req, res) => {
         return res.json({ results });
     } catch (error: any) {
         console.error('CRITICAL: Server comparison error', error);
-        return res.status(500).json({ error: 'Server comparison failed', details: error.message });
+        return res.status(500).json({ error: 'Server comparison failed' });
     }
 });
 
-app.post('/benchmark', authMiddleware, rateLimitMiddleware, async (req, res) => {
+app.post('/benchmark', authMiddleware, heavyRateLimitMiddleware, async (req, res) => {
     const { solutions, mode, generator, cases } = req.body;
     if (!Array.isArray(solutions) || solutions.length === 0 || solutions.length > 5) {
         return res.status(400).json({ error: 'Provide 1 to 5 language solutions' });
@@ -318,7 +355,7 @@ app.post('/benchmark', authMiddleware, rateLimitMiddleware, async (req, res) => 
         return res.status(payload.status).json(payload.body);
     } catch (error: any) {
         console.error('CRITICAL: Server benchmark error', error);
-        return res.status(500).json({ error: 'Server benchmark failed', details: error.message });
+        return res.status(500).json({ error: 'Server benchmark failed' });
     }
 });
 
