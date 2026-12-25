@@ -63,14 +63,154 @@ test('in-memory fallback enforces limits, Retry-After, independent IPs, and prun
     await limiter.middleware(createMockReq('2.2.2.2'), createMockRes(), () => { ipBCalled = true; });
     assert.equal(ipBCalled, true);
 
-    // Bounded size check
+    // Bounded size check: when full with active keys, new keys fail closed (429) without evicting active keys
     await limiter.middleware(createMockReq('3.3.3.3'), createMockRes(), () => {});
-    await limiter.middleware(createMockReq('4.4.4.4'), createMockRes(), () => {});
-    assert.ok(limiter._getInMemorySize() <= 3);
+    assert.equal(limiter._getInMemorySize(), 3);
+
+    const overflowRes = createMockRes();
+    let overflowCalled = false;
+    await limiter.middleware(createMockReq('4.4.4.4'), overflowRes, () => { overflowCalled = true; });
+    assert.equal(overflowCalled, false);
+    assert.equal(overflowRes.statusCode, 429);
+    assert.ok(Number(overflowRes.headers['retry-after']) >= 1);
+    assert.equal(overflowRes.body.scope, 'per-process-fallback');
+    assert.equal(limiter._getInMemorySize(), 3);
+
+    // Active key 1.1.1.1 was NOT evicted and is still rate-limited
+    const stillLimitedRes = createMockRes();
+    await limiter.middleware(createMockReq('1.1.1.1'), stillLimitedRes, () => {});
+    assert.equal(stillLimitedRes.statusCode, 429);
 
     // Expired entry pruning
     limiter._pruneExpired(Date.now() + 5000);
     assert.equal(limiter._getInMemorySize(), 0);
+});
+
+test('createRateLimiter validates maxRequests, windowMs, and maxInMemoryKeys', () => {
+    assert.throws(() => createRateLimiter({ category: 'bad', maxRequests: 0, windowMs: 1000 }), /maxRequests/);
+    assert.throws(() => createRateLimiter({ category: 'bad', maxRequests: 1.5, windowMs: 1000 }), /maxRequests/);
+    assert.throws(() => createRateLimiter({ category: 'bad', maxRequests: 5, windowMs: -100 }), /windowMs/);
+    assert.throws(() => createRateLimiter({ category: 'bad', maxRequests: 5, windowMs: 1000, maxInMemoryKeys: 0 }), /maxInMemoryKeys/);
+});
+
+test('Redis error (e.g. lost response after INCR) falls back safely without disabling rate limiting', async () => {
+    const mockRedis: RedisRateLimitClient = {
+        isReady: true,
+        async eval() {
+            throw new Error('Socket closed unexpectedly after write');
+        },
+    };
+    const limiter = createRateLimiter({
+        category: 'test-lost-resp',
+        maxRequests: 1,
+        windowMs: 5000,
+        redis: mockRedis,
+    });
+
+    let firstOk = false;
+    await limiter.middleware(createMockReq('7.7.7.7'), createMockRes(), () => { firstOk = true; });
+    assert.equal(firstOk, true);
+
+    const secondRes = createMockRes();
+    await limiter.middleware(createMockReq('7.7.7.7'), secondRes, () => {});
+    assert.equal(secondRes.statusCode, 429);
+    assert.equal(secondRes.body.scope, 'per-process-fallback');
+});
+
+test('malformed Redis eval responses trigger in-memory fallback', async () => {
+    const malformedPayloads: unknown[] = [
+        null,
+        'not-an-array',
+        [],
+        [undefined, 1000],
+        [1],
+        [1, 1000, 999],
+        [NaN, 1000],
+        [1, NaN],
+        [0, 1000],
+        [-2, 1000],
+        [1.5, 1000],
+        [1, 0],
+        [1, -500],
+        [1, 6000], // TTL greater than configured windowMs (5000)
+        ['', 1000],
+        [1, ''],
+    ];
+
+    for (let i = 0; i < malformedPayloads.length; i++) {
+        const payload = malformedPayloads[i];
+        const mockRedis: RedisRateLimitClient = {
+            isReady: true,
+            async eval() {
+                return payload;
+            },
+        };
+        const limiter = createRateLimiter({
+            category: `test-malformed-${i}`,
+            maxRequests: 1,
+            windowMs: 5000,
+            redis: mockRedis,
+        });
+
+        let firstOk = false;
+        await limiter.middleware(createMockReq('6.6.6.6'), createMockRes(), () => { firstOk = true; });
+        assert.equal(firstOk, true, `Expected first request to pass via fallback for payload ${JSON.stringify(payload)}`);
+
+        const secondRes = createMockRes();
+        await limiter.middleware(createMockReq('6.6.6.6'), secondRes, () => {});
+        assert.equal(secondRes.statusCode, 429);
+        assert.equal(secondRes.body.scope, 'per-process-fallback');
+    }
+});
+
+test('configureTrustProxy rejects invalid or unsafe TRUST_PROXY values and accepts valid ones', () => {
+    const app = express();
+    assert.throws(() => configureTrustProxy(app, 'true'), /Invalid TRUST_PROXY/);
+    assert.throws(() => configureTrustProxy(app, '-1'), /Invalid TRUST_PROXY/);
+    assert.throws(() => configureTrustProxy(app, '1.5'), /Invalid TRUST_PROXY/);
+    assert.throws(() => configureTrustProxy(app, 'not-an-ip'), /Invalid TRUST_PROXY/);
+    assert.throws(() => configureTrustProxy(app, '10.0.0.1/99'), /Invalid TRUST_PROXY/);
+
+    // Valid hop count, IPs, CIDRs, and documented presets
+    assert.doesNotThrow(() => configureTrustProxy(app, 'false'));
+    assert.doesNotThrow(() => configureTrustProxy(app, '2'));
+    assert.doesNotThrow(() => configureTrustProxy(app, 'loopback'));
+    assert.doesNotThrow(() => configureTrustProxy(app, 'linklocal, uniquelocal'));
+    assert.doesNotThrow(() => configureTrustProxy(app, '10.0.0.1, 172.16.0.0/12, ::1/128'));
+});
+
+test('health endpoints remain accessible even after execution rate limit is reached', async () => {
+    const app = express();
+    const limiter = createRateLimiter({
+        category: 'test-health-bypass',
+        maxRequests: 1,
+        windowMs: 5000,
+        redis: null,
+    });
+    app.get('/health', (_req, res) => res.status(200).json({ status: 'ok' }));
+    app.get('/ready', (_req, res) => res.status(200).json({ status: 'ready' }));
+    app.post('/execute', limiter.middleware, (_req, res) => res.status(200).json({ ok: true }));
+
+    const server = await new Promise<any>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const port = server.address().port;
+
+    try {
+        const firstExec = await fetch(`http://127.0.0.1:${port}/execute`, { method: 'POST' });
+        assert.equal(firstExec.status, 200);
+
+        const secondExec = await fetch(`http://127.0.0.1:${port}/execute`, { method: 'POST' });
+        assert.equal(secondExec.status, 429);
+
+        // /health and /ready remain accessible with 200
+        const healthRes = await fetch(`http://127.0.0.1:${port}/health`);
+        assert.equal(healthRes.status, 200);
+        const readyRes = await fetch(`http://127.0.0.1:${port}/ready`);
+        assert.equal(readyRes.status, 200);
+    } finally {
+        await new Promise<void>((r) => server.close(() => r()));
+    }
 });
 
 test('Redis-backed rate limiter handles concurrent requests, expiry, disconnect fallback, and reconnect', async () => {
