@@ -135,8 +135,24 @@ const resetStateBtn = document.getElementById('reset-state-btn');
 const saveStatusEl = document.getElementById('save-status');
 const saveStatusTextEl = document.getElementById('save-status-text');
 const runCompareBtn = document.getElementById('run-compare-btn');
+const runCompareLabelEl = document.getElementById('run-compare-label');
+const compareModeCrossBtn = document.getElementById('compare-mode-cross');
+const compareModeSameBtn = document.getElementById('compare-mode-same');
+const sameLangEditorBox = document.getElementById('same-lang-editor-box');
+const solutionBLangEl = document.getElementById('solution-b-lang');
 const compareSummary = document.getElementById('compare-summary');
 const compareResultsEl = document.getElementById('compare-results');
+
+const editorB = CodeMirror.fromTextArea(document.getElementById('code-editor-b'), {
+    mode: 'python',
+    theme: 'material-ocean',
+    lineNumbers: true,
+    autoCloseBrackets: true,
+    matchBrackets: true,
+    indentUnit: 4,
+    tabSize: 4,
+    lineWrapping: true,
+});
 
 const STORAGE_KEY = 'polyglot-code-runner-state-v1';
 const AUTOSAVE_DELAY_MS = 600;
@@ -167,8 +183,20 @@ function createDefaultManualBenchCases() {
     ];
 }
 
+function createDefaultSolutionBBuffers() {
+    return {
+        python: '',
+        nodejs: '',
+        c: '',
+        cpp: '',
+        java: '',
+    };
+}
+
 let activeLanguage = 'python';
 let languageBuffers = createDefaultBuffers();
+let solutionBBuffers = createDefaultSolutionBBuffers();
+let compareMode = 'cross';
 let activeRightPanel = 'terminal';
 let testCases = createDefaultTestCases();
 let nextCaseId = 2;
@@ -187,6 +215,28 @@ function setEditorValueSilently(value) {
     suppressAutosave = false;
 }
 
+function setEditorBValueSilently(value) {
+    suppressAutosave = true;
+    editorB.setValue(value);
+    suppressAutosave = false;
+}
+
+function applyCompareModeUI(mode) {
+    compareMode = mode === 'same' ? 'same' : 'cross';
+    compareModeCrossBtn.classList.toggle('active', compareMode === 'cross');
+    compareModeSameBtn.classList.toggle('active', compareMode === 'same');
+    sameLangEditorBox.style.display = compareMode === 'same' ? 'flex' : 'none';
+    if (runCompareLabelEl) {
+        runCompareLabelEl.textContent = compareMode === 'same' ? 'Compare A vs B' : 'Compare Filled Tabs';
+    }
+    if (solutionBLangEl) {
+        solutionBLangEl.textContent = activeLanguage;
+    }
+    if (compareMode === 'same') {
+        setTimeout(() => editorB.refresh(), 0);
+    }
+}
+
 function saveStateNow() {
     if (autosaveTimer) {
         clearTimeout(autosaveTimer);
@@ -194,12 +244,15 @@ function saveStateNow() {
     }
     try {
         languageBuffers[activeLanguage] = editor.getValue();
+        solutionBBuffers[activeLanguage] = editorB.getValue();
         const benchSizesInput = document.getElementById('bench-sizes');
         const benchGenCodeInput = document.getElementById('bench-gen-code');
         const payload = {
             version: 1,
             activeLanguage,
+            compareMode,
             languageBuffers: { ...languageBuffers },
+            solutionBBuffers: { ...solutionBBuffers },
             testCases: testCases.map((tc) => ({
                 input: tc.input,
                 expectedOutput: tc.expectedOutput,
@@ -248,10 +301,15 @@ function updateLangTabIndicators() {
 function switchLanguage(lang) {
     if (!languageBuffers.hasOwnProperty(lang)) return;
     languageBuffers[activeLanguage] = editor.getValue();
+    solutionBBuffers[activeLanguage] = editorB.getValue();
     activeLanguage = lang;
     langSelector.value = lang;
-    editor.setOption('mode', getCodeMirrorMode(lang));
+    const cmMode = getCodeMirrorMode(lang);
+    editor.setOption('mode', cmMode);
+    editorB.setOption('mode', cmMode);
     setEditorValueSilently(languageBuffers[lang] || '');
+    setEditorBValueSilently(solutionBBuffers[lang] || '');
+    if (solutionBLangEl) solutionBLangEl.textContent = lang;
     updateLangTabIndicators();
     scheduleAutosave();
 }
@@ -262,6 +320,23 @@ editor.on('change', () => {
     if (!suppressAutosave) {
         scheduleAutosave();
     }
+});
+
+editorB.on('change', () => {
+    solutionBBuffers[activeLanguage] = editorB.getValue();
+    if (!suppressAutosave) {
+        scheduleAutosave();
+    }
+});
+
+compareModeCrossBtn.addEventListener('click', () => {
+    applyCompareModeUI('cross');
+    scheduleAutosave();
+});
+
+compareModeSameBtn.addEventListener('click', () => {
+    applyCompareModeUI('same');
+    scheduleAutosave();
 });
 
 langTabs.forEach((tab) => {
@@ -287,6 +362,9 @@ function switchRightPanel(target) {
     document.getElementById('panel-compare').classList.toggle('active', target === 'compare');
     document.getElementById('panel-benchmark').classList.toggle('active', target === 'benchmark');
     document.getElementById('panel-history').classList.toggle('active', target === 'history');
+    if (target === 'compare' && compareMode === 'same') {
+        setTimeout(() => editorB.refresh(), 0);
+    }
 }
 
 rightTabs.forEach((tab) => {
@@ -436,11 +514,107 @@ function renderCompareResults(results) {
     `;
 }
 
+function renderSameLanguageCompareResults(results) {
+    const solA = results[0];
+    const solB = results[1];
+
+    const rowsHtml = results
+        .map((r) => {
+            const allPassed = r.passed === r.total;
+            const badgeClass = allPassed ? 'pass' : 'fail';
+            const statusText = r.status || (allPassed ? 'Success' : 'Failed');
+            const statusClass = statusText === 'Success' ? 'pass' : (statusText === 'Timeout' || statusText === 'Out of Memory' ? 'warn' : 'fail');
+            return `
+                <tr>
+                    <td class="compare-lang-cell">${escapeHtml(r.label || r.language)} (${escapeHtml(r.language)})</td>
+                    <td><span class="case-badge ${statusClass}">${escapeHtml(statusText)}</span></td>
+                    <td><span class="case-badge ${badgeClass}">${r.passed} / ${r.total}</span></td>
+                    <td class="mono">${r.compileMs} ms</td>
+                    <td class="mono">${r.runMs} ms</td>
+                </tr>
+            `;
+        })
+        .join('');
+
+    const caseCardsHtml = (solA?.cases || [])
+        .map((caseA, idx) => {
+            const caseB = solB?.cases?.[idx];
+            const outA = (caseA?.actualOutput || '').replace(/\r\n/g, '\n').trim();
+            const outB = (caseB?.actualOutput || '').replace(/\r\n/g, '\n').trim();
+            const bothRan = caseA?.classification === 'Success' && caseB?.classification === 'Success';
+            const outputsMatch = bothRan && outA === outB;
+            const matchBadge = bothRan
+                ? `<span class="case-badge ${outputsMatch ? 'pass' : 'warn'}">${outputsMatch ? 'OUTPUTS MATCH' : 'OUTPUTS DIFFER'}</span>`
+                : `<span class="case-badge fail">EXECUTION ISSUE</span>`;
+
+            const errA = [caseA?.error, caseA?.stderr].filter(Boolean).join('\n');
+            const errB = [caseB?.error, caseB?.stderr].filter(Boolean).join('\n');
+            const expectedText = (caseA?.expectedOutput || '').trim();
+            const showExpected = expectedText.length > 0 && (!caseA?.passed || !caseB?.passed);
+
+            return `
+                <div class="same-lang-case-card">
+                    <div class="same-lang-case-header">
+                        <span>Case #${idx + 1}</span>
+                        ${matchBadge}
+                    </div>
+                    <div class="test-result-diff">
+                        <div class="diff-box">
+                            <div class="diff-box-label">Solution A (${caseA?.runMs ?? 0} ms · ${escapeHtml(caseA?.classification || '')})</div>
+                            <pre>${escapeHtml(caseA?.actualOutput || '(empty)')}</pre>
+                        </div>
+                        <div class="diff-box">
+                            <div class="diff-box-label">Solution B (${caseB?.runMs ?? 0} ms · ${escapeHtml(caseB?.classification || '')})</div>
+                            <pre>${escapeHtml(caseB?.actualOutput || '(empty)')}</pre>
+                        </div>
+                        ${showExpected ? `<div class="diff-box" style="grid-column: 1 / -1;"><div class="diff-box-label">Expected Output (from Test Cases)</div><pre>${escapeHtml(caseA.expectedOutput)}</pre></div>` : ''}
+                        ${errA ? `<div class="diff-error"><strong>Solution A:</strong> ${escapeHtml(errA)}</div>` : ''}
+                        ${errB ? `<div class="diff-error"><strong>Solution B:</strong> ${escapeHtml(errB)}</div>` : ''}
+                    </div>
+                </div>
+            `;
+        })
+        .join('');
+
+    compareResultsEl.innerHTML = `
+        <table class="compare-table">
+            <thead>
+                <tr>
+                    <th>Solution</th>
+                    <th>Status</th>
+                    <th>Tests Passed</th>
+                    <th>Compile Time</th>
+                    <th>Run Time</th>
+                </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+        </table>
+        <div class="compare-details">${caseCardsHtml}</div>
+    `;
+}
+
 async function runComparison() {
     languageBuffers[activeLanguage] = editor.getValue();
-    const solutions = Object.entries(languageBuffers)
-        .filter(([, code]) => code && code.trim().length > 0)
-        .map(([language, code]) => ({ language, code }));
+    solutionBBuffers[activeLanguage] = editorB.getValue();
+
+    let solutions;
+    if (compareMode === 'same') {
+        const codeA = languageBuffers[activeLanguage] || '';
+        const codeB = solutionBBuffers[activeLanguage] || '';
+        if (!codeA.trim() || !codeB.trim()) {
+            compareSummary.className = 'tests-summary has-fail';
+            compareSummary.textContent = 'Enter code in both Solution A and Solution B';
+            return;
+        }
+        solutions = [
+            { label: 'Solution A', language: activeLanguage, code: codeA },
+            { label: 'Solution B', language: activeLanguage, code: codeB },
+        ];
+    } else {
+        solutions = Object.entries(languageBuffers)
+            .filter(([, code]) => code && code.trim().length > 0)
+            .map(([language, code]) => ({ language, code }));
+    }
 
     if (solutions.length === 0) {
         compareSummary.className = 'tests-summary has-fail';
@@ -450,7 +624,9 @@ async function runComparison() {
 
     setStatus('running', 'Comparing');
     compareSummary.className = 'tests-summary';
-    compareSummary.textContent = `Running ${solutions.length} language(s) on ${testCases.length} test(s)...`;
+    compareSummary.textContent = compareMode === 'same'
+        ? `Comparing Solution A vs B (${activeLanguage}) on ${testCases.length} test(s)...`
+        : `Running ${solutions.length} language(s) on ${testCases.length} test(s)...`;
 
     const response = await fetch('/compare', {
         method: 'POST',
@@ -472,17 +648,23 @@ async function runComparison() {
         return;
     }
 
-    renderCompareResults(data.results);
+    if (compareMode === 'same') {
+        renderSameLanguageCompareResults(data.results);
+    } else {
+        renderCompareResults(data.results);
+    }
     const allLanguagesPassed = data.results.every((r) => r.passed === r.total);
     setStatus(allLanguagesPassed ? 'success' : 'error', allLanguagesPassed ? 'Compared' : 'Partial');
     compareSummary.className = `tests-summary ${allLanguagesPassed ? 'all-pass' : 'has-fail'}`;
-    compareSummary.textContent = `Compared ${data.results.length} language(s) • ${testCases.length} test(s)`;
+    compareSummary.textContent = compareMode === 'same'
+        ? `Compared A vs B (${activeLanguage}) • ${testCases.length} test(s)`
+        : `Compared ${data.results.length} language(s) • ${testCases.length} test(s)`;
 
     const totalCompareRunMs = Math.round(
         data.results.reduce((sum, r) => sum + (Number(r.runMs) || 0), 0) * 10
     ) / 10;
     const compareOut = data.results
-        .map((r) => `${r.language.toUpperCase()}: ${r.passed}/${r.total} passed (compile ${r.compileMs}ms, run ${r.runMs}ms)`)
+        .map((r) => `${(r.label || r.language).toUpperCase()}: ${r.passed}/${r.total} passed (compile ${r.compileMs}ms, run ${r.runMs}ms)`)
         .join('\n');
     const firstFailed = data.results.flatMap((r) => r.cases || []).find((c) => !c.passed);
 
@@ -1128,6 +1310,18 @@ function loadSavedState() {
             });
         }
 
+        if (parsed.solutionBBuffers && typeof parsed.solutionBBuffers === 'object') {
+            SUPPORTED_LANGUAGES.forEach((lang) => {
+                if (typeof parsed.solutionBBuffers[lang] === 'string') {
+                    solutionBBuffers[lang] = parsed.solutionBBuffers[lang];
+                }
+            });
+        }
+
+        if (parsed.compareMode === 'same' || parsed.compareMode === 'cross') {
+            compareMode = parsed.compareMode;
+        }
+
         if (typeof parsed.activeLanguage === 'string' && SUPPORTED_LANGUAGES.includes(parsed.activeLanguage)) {
             activeLanguage = parsed.activeLanguage;
         }
@@ -1199,10 +1393,15 @@ resetStateBtn.addEventListener('click', () => {
     }
 
     languageBuffers = createDefaultBuffers();
+    solutionBBuffers = createDefaultSolutionBBuffers();
     activeLanguage = 'python';
     langSelector.value = 'python';
-    editor.setOption('mode', getCodeMirrorMode('python'));
+    const cmMode = getCodeMirrorMode('python');
+    editor.setOption('mode', cmMode);
+    editorB.setOption('mode', cmMode);
     setEditorValueSilently(languageBuffers.python);
+    setEditorBValueSilently('');
+    applyCompareModeUI('cross');
     updateLangTabIndicators();
 
     testCases = createDefaultTestCases();
@@ -1222,8 +1421,12 @@ resetStateBtn.addEventListener('click', () => {
 // Initialize state from localStorage without overwriting restored code with starter templates
 loadSavedState();
 langSelector.value = activeLanguage;
-editor.setOption('mode', getCodeMirrorMode(activeLanguage));
+const initMode = getCodeMirrorMode(activeLanguage);
+editor.setOption('mode', initMode);
+editorB.setOption('mode', initMode);
 setEditorValueSilently(languageBuffers[activeLanguage] || '');
+setEditorBValueSilently(solutionBBuffers[activeLanguage] || '');
+applyCompareModeUI(compareMode);
 updateLangTabIndicators();
 renderTestCases();
 renderManualBenchCases();
@@ -1335,19 +1538,39 @@ function formatHistoryTime(iso) {
 
 function reopenHistoryEntry(entry) {
     if (!entry) return;
+    let isSameLangEntry = false;
     if (Array.isArray(entry.solutions) && entry.solutions.length > 0) {
-        entry.solutions.forEach((sol) => {
-            if (sol && SUPPORTED_LANGUAGES.includes(sol.language) && typeof sol.code === 'string') {
-                languageBuffers[sol.language] = sol.code;
+        const hasSolutionB = entry.solutions.some((s) => s && s.label === 'Solution B');
+        if (hasSolutionB) {
+            isSameLangEntry = true;
+            const solA = entry.solutions.find((s) => s.label === 'Solution A') || entry.solutions[0];
+            const solB = entry.solutions.find((s) => s.label === 'Solution B');
+            if (solA && SUPPORTED_LANGUAGES.includes(solA.language)) {
+                languageBuffers[solA.language] = solA.code;
             }
-        });
+            if (solB && SUPPORTED_LANGUAGES.includes(solB.language)) {
+                solutionBBuffers[solB.language] = solB.code;
+            }
+        } else {
+            entry.solutions.forEach((sol) => {
+                if (sol && SUPPORTED_LANGUAGES.includes(sol.language) && typeof sol.code === 'string') {
+                    languageBuffers[sol.language] = sol.code;
+                }
+            });
+        }
     }
     const targetLang = SUPPORTED_LANGUAGES.includes(entry.language) ? entry.language : activeLanguage;
     languageBuffers[targetLang] = entry.code;
     activeLanguage = targetLang;
     langSelector.value = targetLang;
-    editor.setOption('mode', getCodeMirrorMode(targetLang));
+    const cmMode = getCodeMirrorMode(targetLang);
+    editor.setOption('mode', cmMode);
+    editorB.setOption('mode', cmMode);
     setEditorValueSilently(languageBuffers[targetLang] || '');
+    setEditorBValueSilently(solutionBBuffers[targetLang] || '');
+    if (isSameLangEntry) {
+        applyCompareModeUI('same');
+    }
     updateLangTabIndicators();
 
     if (entry.type === 'Run' && typeof entry.stdin === 'string') {
