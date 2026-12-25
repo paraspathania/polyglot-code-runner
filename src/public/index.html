@@ -59,6 +59,10 @@
                     <svg class="run-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                     <span>Execute</span>
                 </button>
+                <button id="benchmark-btn" class="btn-secondary" aria-label="Run Benchmark" style="padding: 0.65rem 1.1rem; border-radius: 12px; font-size: 0.9rem;">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"></path><path d="M18 9l-5 5-4-4-3 3"></path></svg>
+                    <span>Benchmark</span>
+                </button>
             </div>
         </header>
         
@@ -104,6 +108,10 @@
                         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line></svg>
                         Compare
                     </div>
+                    <div class="tab" data-panel="benchmark" role="button" tabindex="0">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"></path><path d="M18 9l-5 5-4-4-3 3"></path></svg>
+                        Benchmark
+                    </div>
                     <div class="spacer"></div>
                     <span id="status-badge" class="status-badge idle">
                         <span class="status-dot"></span> <span id="status-text">Ready</span>
@@ -144,6 +152,40 @@
                     </div>
                     <div id="compare-results" class="compare-results">
                         <div class="welcome-msg">Write solutions in one or more language tabs, define test cases, and click <strong>Compare Filled Tabs</strong> (or <strong>Execute</strong>). Timings are measured inside each container without caching.</div>
+                    </div>
+                </div>
+                <div id="panel-benchmark" class="panel-content">
+                    <div class="tests-toolbar">
+                        <div class="bench-mode-toggle">
+                            <button type="button" id="bench-mode-gen" class="btn-secondary btn-xs active">Generator</button>
+                            <button type="button" id="bench-mode-manual" class="btn-secondary btn-xs">Manual Inputs</button>
+                        </div>
+                        <div id="bench-summary" class="tests-summary">1 warm-up + 5 measured runs per case</div>
+                    </div>
+                    <div class="bench-scroll">
+                        <div id="bench-gen-config" class="bench-config">
+                            <div class="bench-row">
+                                <label>n values (comma-separated, max 5)</label>
+                                <input id="bench-sizes" type="text" value="100, 1000, 10000" />
+                            </div>
+                            <div class="bench-row">
+                                <label>Generator (reads n from stdin, prints input to stdout)</label>
+                                <textarea id="bench-gen-code" rows="4">import sys
+n = int(sys.stdin.read().strip())
+print(n)
+print(" ".join(str(i) for i in range(n, 0, -1)))</textarea>
+                            </div>
+                        </div>
+                        <div id="bench-manual-config" class="bench-config" style="display:none;">
+                            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.5rem;">
+                                <span style="font-size:0.78rem; color:var(--text-muted);">Manual benchmark inputs</span>
+                                <button type="button" id="bench-add-manual" class="btn-secondary btn-xs">+ Add Size</button>
+                            </div>
+                            <div id="bench-manual-list" class="bench-manual-list"></div>
+                        </div>
+                        <div id="bench-results" class="bench-results">
+                            <div class="welcome-msg">Click <strong>Benchmark</strong> in the header to run all filled language tabs sequentially across each input size.</div>
+                        </div>
                     </div>
                 </div>
             </div>

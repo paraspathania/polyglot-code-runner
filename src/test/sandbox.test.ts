@@ -115,3 +115,32 @@ test('compares languages with in-container timings', async () => {
         assert.equal(typeof r.runMs, 'number');
     }
 });
+
+test('benchmarks languages with generator, timings, memory, and wrong-answer detection', async () => {
+    const { status, data } = await postJson('/benchmark', {
+        mode: 'generator',
+        generator: {
+            language: 'python',
+            code: 'import sys\nn = int(sys.stdin.read().strip())\nprint(n)',
+            sizes: [10, 50],
+        },
+        solutions: [
+            { language: 'python', code: 'print(int(input()) * 2)' },
+            { language: 'c', code: '#include <stdio.h>\nint main(){ int x; scanf("%d", &x); printf("%d\\n", x*2); return 0; }' },
+            { language: 'nodejs', code: 'const fs=require("fs"); console.log(Number(fs.readFileSync(0,"utf8").trim()) + 1);' },
+        ],
+    });
+    assert.equal(status, 200);
+    assert.equal(data.results.length, 6);
+
+    const py10 = data.results.find((r: any) => r.language === 'python' && r.n === 10);
+    const c10 = data.results.find((r: any) => r.language === 'c' && r.n === 10);
+    const js10 = data.results.find((r: any) => r.language === 'nodejs' && r.n === 10);
+
+    assert.equal(py10.status, 'ok');
+    assert.equal(c10.status, 'ok');
+    assert.equal(js10.status, 'wrong_answer');
+    assert.ok(py10.medianRunMs >= 0 && py10.minRunMs <= py10.medianRunMs && py10.medianRunMs <= py10.maxRunMs);
+    assert.ok(py10.peakMemKb > 0);
+    assert.ok(c10.compileMs >= 0);
+});

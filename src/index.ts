@@ -581,6 +581,371 @@ app.post('/compare', async (req, res) => {
     }
 });
 
+const BENCHMARK_TIMEOUT_MS = 15_000;
+const BENCHMARK_OVERALL_LIMIT_MS = 90_000;
+
+interface BenchmarkSpec {
+    compileCmd: string;
+    runCmd: string;
+}
+
+const BENCHMARK_COMMANDS: Record<string, BenchmarkSpec> = {
+    python: { compileCmd: ':', runCmd: 'python /code/main.py' },
+    nodejs: { compileCmd: ':', runCmd: 'node /code/main.js' },
+    javascript: { compileCmd: ':', runCmd: 'node /code/main.js' },
+    c: { compileCmd: 'gcc -O2 /code/main.c -o /tmp/a.out', runCmd: '/tmp/a.out' },
+    cpp: { compileCmd: 'g++ -O2 /code/main.cpp -o /tmp/a.out', runCmd: '/tmp/a.out' },
+    'c++': { compileCmd: 'g++ -O2 /code/main.cpp -o /tmp/a.out', runCmd: '/tmp/a.out' },
+    java: { compileCmd: 'javac -d /tmp /code/Main.java', runCmd: 'java -cp /tmp Main' },
+};
+
+function buildBenchmarkShellCmd(spec: BenchmarkSpec): string {
+    return [
+        'cat > /tmp/in.txt',
+        'T0=$(date +%s%N)',
+        spec.compileCmd,
+        'RC=$?',
+        'T1=$(date +%s%N)',
+        'if [ $RC -ne 0 ]; then echo "__OMNI_BENCH__:COMPILE_ERR:$T0:$T1:0:0" >&2; exit $RC; fi',
+        `${spec.runCmd} < /tmp/in.txt > /dev/null 2>&1`,
+        'RC=$?',
+        `if [ $RC -ne 0 ]; then ${spec.runCmd} < /tmp/in.txt; exit $?; fi`,
+        'RUN_TIMES=""',
+        'MAX_RSS=0',
+        'i=1',
+        'while [ $i -le 5 ]; do',
+        '  TS=$(date +%s%N)',
+        '  if [ $i -eq 1 ]; then',
+        `    /usr/bin/time -v ${spec.runCmd} < /tmp/in.txt 2> /tmp/time.err`,
+        '    RC=$?',
+        '  else',
+        `    /usr/bin/time -v ${spec.runCmd} < /tmp/in.txt > /dev/null 2> /tmp/time.err`,
+        '    RC=$?',
+        '  fi',
+        '  TE=$(date +%s%N)',
+        '  if [ $RC -ne 0 ]; then grep -v "Command exited" /tmp/time.err >&2; exit $RC; fi',
+        '  RSS=$(awk -F\': \' \'/Maximum resident set size/{print $2}\' /tmp/time.err)',
+        '  [ -z "$RSS" ] && RSS=0',
+        '  if [ "$RSS" -gt "$MAX_RSS" ] 2>/dev/null; then MAX_RSS=$RSS; fi',
+        '  DIFF=$((TE - TS))',
+        '  if [ -z "$RUN_TIMES" ]; then RUN_TIMES="$DIFF"; else RUN_TIMES="$RUN_TIMES,$DIFF"; fi',
+        '  i=$((i + 1))',
+        'done',
+        'echo "__OMNI_BENCH__:OK:$T0:$T1:$MAX_RSS:$RUN_TIMES" >&2',
+    ].join('\n');
+}
+
+interface BenchmarkCellResult {
+    language: string;
+    n: number;
+    status: 'ok' | 'wrong_answer' | 'timeout' | 'oom' | 'error';
+    compileMs: number;
+    medianRunMs: number;
+    minRunMs: number;
+    maxRunMs: number;
+    peakMemKb: number;
+    stdout: string;
+    stderr: string;
+    error: string | null;
+}
+
+async function runBenchmarkCell(
+    language: string,
+    code: string,
+    n: number,
+    input: string
+): Promise<BenchmarkCellResult> {
+    const langKey = String(language).toLowerCase();
+    const langConfig = LANGUAGE_MAP[langKey];
+    const spec = BENCHMARK_COMMANDS[langKey];
+
+    const runId = crypto.randomUUID();
+    const containerName = `omnicode-bench-${runId}`;
+    const localRunDir = path.join(TEMP_DIR, runId);
+    const localFilePath = path.join(localRunDir, langConfig.fileName);
+    const normalizedHostTemp = HOST_TEMP_DIR.replace(/\\/g, '/').replace(/\/+$/, '');
+    const hostRunDir = `${normalizedHostTemp}/${runId}`;
+    const containerFilePath = `/code/${langConfig.fileName}`;
+
+    try {
+        await fs.mkdir(localRunDir, { recursive: true, mode: 0o755 });
+        await fs.chmod(localRunDir, 0o755);
+        await fs.writeFile(localFilePath, code, { mode: 0o644 });
+        await fs.chmod(localFilePath, 0o644);
+
+        const benchCmd = buildBenchmarkShellCmd(spec);
+        // Use a dedicated spawn with BENCHMARK_TIMEOUT_MS
+        const runResult = await new Promise<DockerRunResult>((resolve) => {
+            const dockerArgs = [
+                'run', '-i', '--rm',
+                '--name', containerName,
+                '--memory=256m',
+                '--cpus=0.5',
+                `--pids-limit=${PIDS_LIMIT}`,
+                '--network', 'none',
+                '--cap-drop=ALL',
+                '--security-opt', 'no-new-privileges',
+                '--read-only',
+                '--tmpfs', TMPFS_SPEC,
+                '-v', `${hostRunDir}:/code:ro`,
+                '--entrypoint', 'sh',
+                langConfig.image,
+                '-c', benchCmd,
+            ];
+
+            const child = spawn('docker', dockerArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+            const stdoutChunks: Buffer[] = [];
+            const stderrChunks: Buffer[] = [];
+            let stdoutBytes = 0;
+            let stderrBytes = 0;
+            let timedOut = false;
+            let outputTruncated = false;
+            let settled = false;
+
+            const append = (chunk: Buffer, chunks: Buffer[], cur: number): number => {
+                if (cur >= MAX_OUTPUT_BYTES) { outputTruncated = true; return cur; }
+                const rem = MAX_OUTPUT_BYTES - cur;
+                if (chunk.length > rem) {
+                    chunks.push(chunk.subarray(0, rem));
+                    outputTruncated = true;
+                    return MAX_OUTPUT_BYTES;
+                }
+                chunks.push(chunk);
+                return cur + chunk.length;
+            };
+
+            const killAndRemove = () => {
+                child.kill('SIGKILL');
+                forceRemoveContainer(containerName).catch(() => {});
+            };
+
+            const timer = setTimeout(() => {
+                timedOut = true;
+                killAndRemove();
+            }, BENCHMARK_TIMEOUT_MS);
+
+            child.stdout.on('data', (c: Buffer) => {
+                stdoutBytes = append(c, stdoutChunks, stdoutBytes);
+                if (outputTruncated) killAndRemove();
+            });
+            child.stderr.on('data', (c: Buffer) => {
+                stderrBytes = append(c, stderrChunks, stderrBytes);
+                if (outputTruncated) killAndRemove();
+            });
+            child.stdin.on('error', () => {});
+            if (input) child.stdin.write(input);
+            child.stdin.end();
+
+            const done = (exitCode: number | null, spawnError: string | null) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                resolve({
+                    exitCode,
+                    stdout: Buffer.concat(stdoutChunks).toString('utf8').trim(),
+                    stderr: Buffer.concat(stderrChunks).toString('utf8').trim(),
+                    timedOut,
+                    outputTruncated,
+                    spawnError,
+                    compileMs: 0,
+                    runMs: 0,
+                });
+            };
+
+            child.on('error', (err) => done(null, err.message));
+            child.on('close', (code) => done(code, null));
+        });
+
+        let stderr = runResult.stderr;
+        const benchMatch = stderr.match(/__OMNI_BENCH__:(OK|COMPILE_ERR):(\d+):(\d+):(\d+):([0-9,]+)/);
+        stderr = stderr.replace(/\n?__OMNI_BENCH__:(OK|COMPILE_ERR):\d+:\d+:\d+:[0-9,]+\s*/g, '').trim();
+
+        if (runResult.timedOut) {
+            return {
+                language, n, status: 'timeout',
+                compileMs: 0, medianRunMs: 0, minRunMs: 0, maxRunMs: 0, peakMemKb: 0,
+                stdout: runResult.stdout, stderr,
+                error: `Timed out after ${BENCHMARK_TIMEOUT_MS / 1000}s`,
+            };
+        }
+
+        const isOom =
+            runResult.exitCode === 137 ||
+            /MemoryError|OutOfMemoryError|std::bad_alloc|Cannot allocate memory/i.test(stderr);
+        if (isOom) {
+            return {
+                language, n, status: 'oom',
+                compileMs: 0, medianRunMs: 0, minRunMs: 0, maxRunMs: 0, peakMemKb: 262144,
+                stdout: runResult.stdout, stderr,
+                error: 'Out of memory (256MB limit exceeded)',
+            };
+        }
+
+        if (runResult.exitCode !== 0 || !benchMatch || benchMatch[1] !== 'OK') {
+            const compileMs = benchMatch ? nsDiffToMs(benchMatch[2], benchMatch[3]) : 0;
+            return {
+                language, n, status: 'error',
+                compileMs, medianRunMs: 0, minRunMs: 0, maxRunMs: 0, peakMemKb: 0,
+                stdout: runResult.stdout, stderr,
+                error: runResult.spawnError || `Exited with code ${runResult.exitCode}`,
+            };
+        }
+
+        const compileMs = langKey === 'python' || langKey === 'nodejs' || langKey === 'javascript'
+            ? 0
+            : nsDiffToMs(benchMatch[2], benchMatch[3]);
+        const peakMemKb = parseInt(benchMatch[4], 10) || 0;
+        const runsMs = benchMatch[5]
+            .split(',')
+            .map((ns) => Math.round((Number(ns) / 1e5)) / 10)
+            .sort((a, b) => a - b);
+
+        const minRunMs = runsMs[0] ?? 0;
+        const maxRunMs = runsMs[runsMs.length - 1] ?? 0;
+        const medianRunMs = runsMs[Math.floor(runsMs.length / 2)] ?? 0;
+
+        return {
+            language,
+            n,
+            status: 'ok',
+            compileMs,
+            medianRunMs,
+            minRunMs,
+            maxRunMs,
+            peakMemKb,
+            stdout: runResult.stdout,
+            stderr,
+            error: null,
+        };
+    } finally {
+        await fs.rm(localRunDir, { recursive: true, force: true }).catch(() => {});
+    }
+}
+
+app.post('/benchmark', async (req, res) => {
+    const { solutions, mode, generator, cases } = req.body;
+    if (!Array.isArray(solutions) || solutions.length === 0 || solutions.length > 5) {
+        return res.status(400).json({ error: 'Provide 1 to 5 language solutions' });
+    }
+    for (const sol of solutions) {
+        if (!sol?.language || typeof sol?.code !== 'string' || !sol.code.trim()) {
+            return res.status(400).json({ error: 'Each solution needs a language and non-empty code' });
+        }
+        if (!LANGUAGE_MAP[String(sol.language).toLowerCase()]) {
+            return res.status(400).json({ error: `Unsupported language: ${sol.language}` });
+        }
+    }
+
+    const overallStart = performance.now();
+    const resolvedCases: Array<{ n: number; input: string; expectedOutput?: string }> = [];
+
+    try {
+        if (mode === 'generator') {
+            const genLang = generator?.language === 'nodejs' ? 'nodejs' : 'python';
+            const genCode = typeof generator?.code === 'string' ? generator.code : '';
+            const sizes: number[] = Array.isArray(generator?.sizes)
+                ? generator.sizes.map(Number).filter((x: number) => Number.isFinite(x) && x > 0)
+                : [100, 1000, 10000];
+
+            if (!genCode.trim()) {
+                return res.status(400).json({ error: 'Generator script is required' });
+            }
+            if (sizes.length === 0 || sizes.length > 5) {
+                return res.status(400).json({ error: 'Provide 1 to 5 n values' });
+            }
+
+            for (const n of sizes) {
+                const genOutcome = await executeCode(genLang, genCode, String(n), false, false);
+                if (!genOutcome.ok) {
+                    return res.status(400).json({
+                        error: `Generator failed for n=${n}: ${genOutcome.error || genOutcome.stderr}`,
+                    });
+                }
+                resolvedCases.push({ n, input: genOutcome.stdout });
+            }
+        } else {
+            if (!Array.isArray(cases) || cases.length === 0 || cases.length > 5) {
+                return res.status(400).json({ error: 'Provide 1 to 5 manual benchmark cases' });
+            }
+            for (let i = 0; i < cases.length; i++) {
+                const c = cases[i] || {};
+                const n = Number(c.n) || i + 1;
+                resolvedCases.push({
+                    n,
+                    input: typeof c.input === 'string' ? c.input : '',
+                    expectedOutput: typeof c.expectedOutput === 'string' && c.expectedOutput.length > 0
+                        ? c.expectedOutput
+                        : undefined,
+                });
+            }
+        }
+
+        const results: BenchmarkCellResult[] = [];
+        let overallTimedOut = false;
+
+        // Run sequentially (one container at a time) so languages never compete for CPU
+        for (const rc of resolvedCases) {
+            const caseCells: BenchmarkCellResult[] = [];
+            for (const sol of solutions) {
+                if (performance.now() - overallStart > BENCHMARK_OVERALL_LIMIT_MS) {
+                    overallTimedOut = true;
+                    break;
+                }
+                const cell = await runBenchmarkCell(sol.language, sol.code, rc.n, rc.input);
+                caseCells.push(cell);
+            }
+
+            // Verify outputs against expectedOutput if given, or consensus across languages
+            const okCells = caseCells.filter((c) => c.status === 'ok');
+            if (rc.expectedOutput !== undefined) {
+                const expectedNorm = normalizeOutput(rc.expectedOutput);
+                for (const c of okCells) {
+                    if (normalizeOutput(c.stdout) !== expectedNorm) {
+                        c.status = 'wrong_answer';
+                        c.error = 'Output did not match expected output';
+                    }
+                }
+            } else if (okCells.length > 1) {
+                const counts = new Map<string, number>();
+                for (const c of okCells) {
+                    const norm = normalizeOutput(c.stdout);
+                    counts.set(norm, (counts.get(norm) || 0) + 1);
+                }
+                let consensusOut = '';
+                let maxCount = 0;
+                for (const [out, cnt] of counts.entries()) {
+                    if (cnt > maxCount) {
+                        maxCount = cnt;
+                        consensusOut = out;
+                    }
+                }
+                // Flag outputs that disagree with consensus (or all if complete tie with >1 unique outputs)
+                for (const c of okCells) {
+                    const norm = normalizeOutput(c.stdout);
+                    if (maxCount === 1 || norm !== consensusOut) {
+                        c.status = 'wrong_answer';
+                        c.error = maxCount === 1
+                            ? 'Outputs differed across all languages'
+                            : 'Output disagreed with majority of languages';
+                    }
+                }
+            }
+
+            results.push(...caseCells);
+            if (overallTimedOut) break;
+        }
+
+        return res.json({
+            overallTimedOut,
+            sizes: resolvedCases.map((c) => c.n),
+            results,
+        });
+    } catch (error: any) {
+        console.error('CRITICAL: Server benchmark error', error);
+        return res.status(500).json({ error: 'Server benchmark failed', details: error.message });
+    }
+});
+
 app.listen(PORT, () => {
     console.log(`Polyglot API listening on port ${PORT}`);
 });
