@@ -171,10 +171,15 @@ app.post('/compare', authMiddleware, heavyRateLimitMiddleware, async (req, res) 
     try {
         const results = await runExclusiveTimedJob(async () => {
             const collected = [];
-            for (const sol of solutions as Array<{ language: string; code: string }>) {
+            for (let sIdx = 0; sIdx < solutions.length; sIdx++) {
+                const sol = solutions[sIdx] as { language: string; code: string; label?: string };
+                const label = typeof sol.label === 'string' && sol.label.trim()
+                    ? sol.label.trim()
+                    : sol.language;
                 let passedCount = 0;
                 let totalCompileMs = 0;
                 let totalRunMs = 0;
+                let overallStatus = 'Success';
                 const cases = [];
 
                 for (let i = 0; i < testCases.length; i++) {
@@ -188,6 +193,9 @@ app.post('/compare', authMiddleware, heavyRateLimitMiddleware, async (req, res) 
                         normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput);
 
                     if (passed) passedCount++;
+                    if (!outcome.ok && overallStatus === 'Success') {
+                        overallStatus = outcome.classification;
+                    }
                     totalCompileMs += outcome.compileMs;
                     totalRunMs += outcome.runMs;
 
@@ -204,8 +212,14 @@ app.post('/compare', authMiddleware, heavyRateLimitMiddleware, async (req, res) 
                     });
                 }
 
+                if (overallStatus === 'Success' && passedCount < testCases.length) {
+                    overallStatus = 'Wrong Answer';
+                }
+
                 collected.push({
+                    label,
                     language: sol.language,
+                    status: overallStatus,
                     passed: passedCount,
                     total: testCases.length,
                     compileMs: Math.round(totalCompileMs * 10) / 10,

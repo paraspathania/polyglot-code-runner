@@ -162,11 +162,24 @@
                 </div>
                 <div id="panel-compare" class="panel-content">
                     <div class="tests-toolbar">
+                        <div class="bench-mode-toggle">
+                            <button type="button" id="compare-mode-cross" class="btn-secondary btn-xs active">Cross-Language</button>
+                            <button type="button" id="compare-mode-same" class="btn-secondary btn-xs">Same-Language (A vs B)</button>
+                        </div>
                         <button id="run-compare-btn" type="button" class="btn-secondary">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
-                            Compare Filled Tabs
+                            <span id="run-compare-label">Compare Filled Tabs</span>
                         </button>
                         <div id="compare-summary" class="tests-summary">Fill 1+ language tabs &amp; run</div>
+                    </div>
+                    <div id="same-lang-editor-box" class="same-lang-editor-box" style="display:none;">
+                        <div class="same-lang-editor-header">
+                            <span><strong>Solution B</strong> (<span id="solution-b-lang">python</span>)</span>
+                            <span class="same-lang-hint">Solution A is in the left editor</span>
+                        </div>
+                        <div class="same-lang-cm-wrap">
+                            <textarea id="code-editor-b" aria-label="Solution B Editor"></textarea>
+                        </div>
                     </div>
                     <div id="compare-results" class="compare-results">
                         <div class="welcome-msg">Write solutions in one or more language tabs, define test cases, and click <strong>Compare Filled Tabs</strong> (or <strong>Execute</strong>). Timings are measured inside each container without caching.</div>

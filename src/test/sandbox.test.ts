@@ -228,3 +228,85 @@ test('exposes /health and /ready without leaking sensitive info and preserves Re
     assert.equal(secondRun.status, 200);
     assert.equal(secondRun.data.source, 'cache');
 });
+
+test('compares two same-language solutions with matching/differing outputs, compile/runtime errors, timeout, OOM, and Java classes', async () => {
+    // 1. Matching outputs across multiple test cases (Python A vs Python B)
+    const matchRes = await postJson('/compare', {
+        solutions: [
+            { label: 'Solution A', language: 'python', code: 'n = int(input())\nprint(n * 2)' },
+            { label: 'Solution B', language: 'python', code: 'n = int(input())\nprint(n + n)' },
+        ],
+        testCases: [
+            { input: '4', expectedOutput: '8' },
+            { input: '15', expectedOutput: '30' },
+        ],
+    });
+    assert.equal(matchRes.status, 200);
+    assert.equal(matchRes.data.results.length, 2);
+    assert.equal(matchRes.data.results[0].label, 'Solution A');
+    assert.equal(matchRes.data.results[1].label, 'Solution B');
+    assert.equal(matchRes.data.results[0].passed, 2);
+    assert.equal(matchRes.data.results[1].passed, 2);
+    assert.equal(matchRes.data.results[0].cases[0].actualOutput, matchRes.data.results[1].cases[0].actualOutput);
+
+    // 2. Differing outputs
+    const diffRes = await postJson('/compare', {
+        solutions: [
+            { label: 'Solution A', language: 'nodejs', code: 'const x = Number(require("fs").readFileSync(0,"utf8")); console.log(x * 2);' },
+            { label: 'Solution B', language: 'nodejs', code: 'const x = Number(require("fs").readFileSync(0,"utf8")); console.log(x * 3);' },
+        ],
+        testCases: [{ input: '5', expectedOutput: '10' }],
+    });
+    assert.equal(diffRes.status, 200);
+    assert.equal(diffRes.data.results[0].passed, 1);
+    assert.equal(diffRes.data.results[1].passed, 0);
+    assert.notEqual(diffRes.data.results[0].cases[0].actualOutput, diffRes.data.results[1].cases[0].actualOutput);
+
+    // 3. Compile error vs valid (C++)
+    const compRes = await postJson('/compare', {
+        solutions: [
+            { label: 'Solution A', language: 'cpp', code: '#include <iostream>\nint main(){ std::cout << "ok\\n"; return 0; }' },
+            { label: 'Solution B', language: 'cpp', code: '#include <iostream>\nint main(){ broken_syntax }' },
+        ],
+        testCases: [{ input: '', expectedOutput: 'ok' }],
+    });
+    assert.equal(compRes.status, 200);
+    assert.equal(compRes.data.results[0].status, 'Success');
+    assert.equal(compRes.data.results[1].status, 'Compile Error');
+
+    // 4. Runtime error vs valid (Python)
+    const runErrRes = await postJson('/compare', {
+        solutions: [
+            { label: 'Solution A', language: 'python', code: 'print("ok")' },
+            { label: 'Solution B', language: 'python', code: 'print(1 / 0)' },
+        ],
+        testCases: [{ input: '', expectedOutput: 'ok' }],
+    });
+    assert.equal(runErrRes.status, 200);
+    assert.equal(runErrRes.data.results[0].status, 'Success');
+    assert.equal(runErrRes.data.results[1].status, 'Runtime Error');
+
+    // 5. Java class names (Solution vs Alternative)
+    const javaRes = await postJson('/compare', {
+        solutions: [
+            { label: 'Solution A', language: 'java', code: 'public class Solution { public static void main(String[] a){ System.out.println("java-ok"); } }' },
+            { label: 'Solution B', language: 'java', code: 'public class Alternative { public static void main(String[] a){ System.out.println("java-ok"); } }' },
+        ],
+        testCases: [{ input: '', expectedOutput: 'java-ok' }],
+    });
+    assert.equal(javaRes.status, 200);
+    assert.equal(javaRes.data.results[0].passed, 1);
+    assert.equal(javaRes.data.results[1].passed, 1);
+
+    // 6. Timeout & OOM in same-language comparison (Python)
+    const timeoutOomRes = await postJson('/compare', {
+        solutions: [
+            { label: 'Solution A', language: 'python', code: 'while True: pass' },
+            { label: 'Solution B', language: 'python', code: 'x = b"a" * (600 * 1024 * 1024)\nprint(len(x))' },
+        ],
+        testCases: [{ input: '', expectedOutput: '0' }],
+    });
+    assert.equal(timeoutOomRes.status, 200);
+    assert.equal(timeoutOomRes.data.results[0].status, 'Timeout');
+    assert.equal(timeoutOomRes.data.results[1].status, 'Out of Memory');
+});
