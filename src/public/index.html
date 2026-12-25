@@ -91,7 +91,12 @@
                         <div class="tab" data-lang="java" role="button" tabindex="0"><span class="lang-dot"></span>Java</div>
                     </div>
                     <div class="spacer"></div>
+                    <span id="save-status" class="save-status saved" title="Local autosave status">
+                        <span class="save-dot"></span>
+                        <span id="save-status-text">Saved</span>
+                    </span>
                     <button id="load-template-btn" type="button" class="btn-secondary btn-xs" title="Load starter template for current language">Template</button>
+                    <button id="reset-state-btn" type="button" class="btn-secondary btn-xs btn-danger-subtle" title="Reset saved code, test cases, and benchmark settings">Reset</button>
                 </div>
                 <div class="editor-container">
                     <textarea id="code-editor" aria-label="Code Editor"></textarea>
