@@ -118,8 +118,7 @@ const editor = CodeMirror.fromTextArea(editorArea, {
     lineWrapping: true
 });
 
-// Set initial content
-editor.setValue(codeTemplates.python);
+// Set initial content will be applied after restoring saved state (if any)
 
 const langSelector = document.getElementById('language-selector');
 const runBtn = document.getElementById('run-btn');
@@ -132,24 +131,104 @@ const testsSummary = document.getElementById('tests-summary');
 const rightTabs = document.querySelectorAll('.tab[data-panel]');
 const langTabs = document.querySelectorAll('#lang-tabs .tab[data-lang]');
 const loadTemplateBtn = document.getElementById('load-template-btn');
+const resetStateBtn = document.getElementById('reset-state-btn');
+const saveStatusEl = document.getElementById('save-status');
+const saveStatusTextEl = document.getElementById('save-status-text');
 const runCompareBtn = document.getElementById('run-compare-btn');
 const compareSummary = document.getElementById('compare-summary');
 const compareResultsEl = document.getElementById('compare-results');
 
-let activeLanguage = 'python';
-const languageBuffers = {
-    python: codeTemplates.python,
-    nodejs: '',
-    c: '',
-    cpp: '',
-    java: '',
-};
+const STORAGE_KEY = 'polyglot-code-runner-state-v1';
+const AUTOSAVE_DELAY_MS = 600;
+const SUPPORTED_LANGUAGES = ['python', 'nodejs', 'c', 'cpp', 'java'];
+const DEFAULT_BENCH_SIZES = '100, 1000, 10000';
+const DEFAULT_BENCH_GEN_CODE = `import sys\nn = int(sys.stdin.read().strip())\nprint(n)\nprint(" ".join(str(i) for i in range(n, 0, -1)))`;
 
+function createDefaultBuffers() {
+    return {
+        python: codeTemplates.python,
+        nodejs: '',
+        c: '',
+        cpp: '',
+        java: '',
+    };
+}
+
+function createDefaultTestCases() {
+    return [
+        { id: 1, input: 'OmniCode', expectedOutput: 'Hello, OmniCode! Welcome to OmniCode.', result: null }
+    ];
+}
+
+function createDefaultManualBenchCases() {
+    return [
+        { id: 1, n: 100, input: '100', expectedOutput: '' },
+        { id: 2, n: 1000, input: '1000', expectedOutput: '' },
+    ];
+}
+
+let activeLanguage = 'python';
+let languageBuffers = createDefaultBuffers();
 let activeRightPanel = 'terminal';
-let testCases = [
-    { id: 1, input: 'OmniCode', expectedOutput: 'Hello, OmniCode! Welcome to OmniCode.', result: null }
-];
+let testCases = createDefaultTestCases();
 let nextCaseId = 2;
+let autosaveTimer = null;
+let suppressAutosave = false;
+
+function setSaveStatus(state, text) {
+    if (!saveStatusEl || !saveStatusTextEl) return;
+    saveStatusEl.className = `save-status ${state}`;
+    saveStatusTextEl.textContent = text;
+}
+
+function setEditorValueSilently(value) {
+    suppressAutosave = true;
+    editor.setValue(value);
+    suppressAutosave = false;
+}
+
+function saveStateNow() {
+    if (autosaveTimer) {
+        clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+    }
+    try {
+        languageBuffers[activeLanguage] = editor.getValue();
+        const benchSizesInput = document.getElementById('bench-sizes');
+        const benchGenCodeInput = document.getElementById('bench-gen-code');
+        const payload = {
+            version: 1,
+            activeLanguage,
+            languageBuffers: { ...languageBuffers },
+            testCases: testCases.map((tc) => ({
+                input: tc.input,
+                expectedOutput: tc.expectedOutput,
+            })),
+            benchmark: {
+                mode: benchMode,
+                sizes: benchSizesInput ? benchSizesInput.value : DEFAULT_BENCH_SIZES,
+                generatorCode: benchGenCodeInput ? benchGenCodeInput.value : DEFAULT_BENCH_GEN_CODE,
+                manualCases: manualBenchCases.map((m) => ({
+                    n: m.n,
+                    input: m.input,
+                    expectedOutput: m.expectedOutput,
+                })),
+            },
+        };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+        setSaveStatus('saved', 'Saved');
+    } catch {
+        setSaveStatus('error', 'Save failed');
+    }
+}
+
+function scheduleAutosave() {
+    setSaveStatus('saving', 'Saving...');
+    if (autosaveTimer) clearTimeout(autosaveTimer);
+    autosaveTimer = setTimeout(() => {
+        saveStateNow();
+    }, AUTOSAVE_DELAY_MS);
+}
 
 function getCodeMirrorMode(lang) {
     if (lang === 'python') return 'python';
@@ -172,13 +251,17 @@ function switchLanguage(lang) {
     activeLanguage = lang;
     langSelector.value = lang;
     editor.setOption('mode', getCodeMirrorMode(lang));
-    editor.setValue(languageBuffers[lang] || '');
+    setEditorValueSilently(languageBuffers[lang] || '');
     updateLangTabIndicators();
+    scheduleAutosave();
 }
 
 editor.on('change', () => {
     languageBuffers[activeLanguage] = editor.getValue();
     updateLangTabIndicators();
+    if (!suppressAutosave) {
+        scheduleAutosave();
+    }
 });
 
 langTabs.forEach((tab) => {
@@ -190,9 +273,10 @@ langTabs.forEach((tab) => {
 
 loadTemplateBtn.addEventListener('click', () => {
     const tpl = codeTemplates[activeLanguage] || '';
-    editor.setValue(tpl);
+    setEditorValueSilently(tpl);
     languageBuffers[activeLanguage] = tpl;
     updateLangTabIndicators();
+    scheduleAutosave();
 });
 
 function switchRightPanel(target) {
@@ -267,15 +351,18 @@ function renderTestCases() {
         card.querySelector('.tc-input').addEventListener('input', (e) => {
             tc.input = e.target.value;
             tc.result = null;
+            scheduleAutosave();
         });
         card.querySelector('.tc-expected').addEventListener('input', (e) => {
             tc.expectedOutput = e.target.value;
             tc.result = null;
+            scheduleAutosave();
         });
         card.querySelector('.remove-case-btn').addEventListener('click', () => {
             if (testCases.length <= 1) return;
             testCases = testCases.filter((item) => item.id !== tc.id);
             renderTestCases();
+            scheduleAutosave();
         });
 
         testCasesList.appendChild(card);
@@ -285,6 +372,7 @@ function renderTestCases() {
 addCaseBtn.addEventListener('click', () => {
     testCases.push({ id: nextCaseId++, input: '', expectedOutput: '', result: null });
     renderTestCases();
+    scheduleAutosave();
 });
 
 renderTestCases();
@@ -570,11 +658,16 @@ const benchSummary = document.getElementById('bench-summary');
 const benchResultsEl = document.getElementById('bench-results');
 
 let benchMode = 'generator';
-let manualBenchCases = [
-    { id: 1, n: 100, input: '100', expectedOutput: '' },
-    { id: 2, n: 1000, input: '1000', expectedOutput: '' },
-];
+let manualBenchCases = createDefaultManualBenchCases();
 let nextManualBenchId = 3;
+
+function applyBenchModeUI(mode) {
+    benchMode = mode === 'manual' ? 'manual' : 'generator';
+    benchModeGenBtn.classList.toggle('active', benchMode === 'generator');
+    benchModeManualBtn.classList.toggle('active', benchMode === 'manual');
+    benchGenConfig.style.display = benchMode === 'generator' ? 'flex' : 'none';
+    benchManualConfig.style.display = benchMode === 'manual' ? 'flex' : 'none';
+}
 
 function renderManualBenchCases() {
     benchManualList.innerHTML = '';
@@ -587,32 +680,36 @@ function renderManualBenchCases() {
             <textarea class="bm-exp" rows="2" placeholder="expected (optional)">${escapeHtml(item.expectedOutput)}</textarea>
             <button type="button" class="remove-case-btn" title="Remove">&times;</button>
         `;
-        row.querySelector('.bm-n').addEventListener('input', (e) => { item.n = Number(e.target.value) || 0; });
-        row.querySelector('.bm-in').addEventListener('input', (e) => { item.input = e.target.value; });
-        row.querySelector('.bm-exp').addEventListener('input', (e) => { item.expectedOutput = e.target.value; });
+        row.querySelector('.bm-n').addEventListener('input', (e) => {
+            item.n = Number(e.target.value) || 0;
+            scheduleAutosave();
+        });
+        row.querySelector('.bm-in').addEventListener('input', (e) => {
+            item.input = e.target.value;
+            scheduleAutosave();
+        });
+        row.querySelector('.bm-exp').addEventListener('input', (e) => {
+            item.expectedOutput = e.target.value;
+            scheduleAutosave();
+        });
         row.querySelector('.remove-case-btn').addEventListener('click', () => {
             if (manualBenchCases.length <= 1) return;
             manualBenchCases = manualBenchCases.filter((x) => x.id !== item.id);
             renderManualBenchCases();
+            scheduleAutosave();
         });
         benchManualList.appendChild(row);
     });
 }
 
 benchModeGenBtn.addEventListener('click', () => {
-    benchMode = 'generator';
-    benchModeGenBtn.classList.add('active');
-    benchModeManualBtn.classList.remove('active');
-    benchGenConfig.style.display = 'flex';
-    benchManualConfig.style.display = 'none';
+    applyBenchModeUI('generator');
+    scheduleAutosave();
 });
 
 benchModeManualBtn.addEventListener('click', () => {
-    benchMode = 'manual';
-    benchModeManualBtn.classList.add('active');
-    benchModeGenBtn.classList.remove('active');
-    benchGenConfig.style.display = 'none';
-    benchManualConfig.style.display = 'flex';
+    applyBenchModeUI('manual');
+    scheduleAutosave();
 });
 
 benchAddManualBtn.addEventListener('click', () => {
@@ -620,7 +717,11 @@ benchAddManualBtn.addEventListener('click', () => {
     const lastN = manualBenchCases[manualBenchCases.length - 1]?.n || 100;
     manualBenchCases.push({ id: nextManualBenchId++, n: lastN * 10, input: '', expectedOutput: '' });
     renderManualBenchCases();
+    scheduleAutosave();
 });
+
+document.getElementById('bench-sizes').addEventListener('input', () => scheduleAutosave());
+document.getElementById('bench-gen-code').addEventListener('input', () => scheduleAutosave());
 
 renderManualBenchCases();
 
@@ -894,7 +995,7 @@ presetSelector.addEventListener('change', (e) => {
     Object.entries(preset.solutions).forEach(([lang, code]) => {
         languageBuffers[lang] = code;
     });
-    editor.setValue(languageBuffers[activeLanguage] || '');
+    setEditorValueSilently(languageBuffers[activeLanguage] || '');
     updateLangTabIndicators();
 
     testCases = preset.testCases.map((tc, idx) => ({
@@ -911,4 +1012,126 @@ presetSelector.addEventListener('change', (e) => {
     testsSummary.className = 'tests-summary';
     testsSummary.textContent = `Loaded "${key}" preset (${testCases.length} cases)`;
     e.target.value = '';
+    saveStateNow();
 });
+
+function loadSavedState() {
+    try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) {
+            setSaveStatus('saved', 'Saved');
+            return;
+        }
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            setSaveStatus('saved', 'Saved');
+            return;
+        }
+
+        if (parsed.languageBuffers && typeof parsed.languageBuffers === 'object') {
+            SUPPORTED_LANGUAGES.forEach((lang) => {
+                if (typeof parsed.languageBuffers[lang] === 'string') {
+                    languageBuffers[lang] = parsed.languageBuffers[lang];
+                }
+            });
+        }
+
+        if (typeof parsed.activeLanguage === 'string' && SUPPORTED_LANGUAGES.includes(parsed.activeLanguage)) {
+            activeLanguage = parsed.activeLanguage;
+        }
+
+        if (Array.isArray(parsed.testCases) && parsed.testCases.length > 0) {
+            const restoredCases = parsed.testCases
+                .filter((tc) => tc && typeof tc === 'object')
+                .map((tc, idx) => ({
+                    id: idx + 1,
+                    input: typeof tc.input === 'string' ? tc.input : '',
+                    expectedOutput: typeof tc.expectedOutput === 'string' ? tc.expectedOutput : '',
+                    result: null,
+                }));
+            if (restoredCases.length > 0) {
+                testCases = restoredCases;
+                nextCaseId = testCases.length + 1;
+            }
+        }
+
+        if (parsed.benchmark && typeof parsed.benchmark === 'object') {
+            if (parsed.benchmark.mode === 'manual' || parsed.benchmark.mode === 'generator') {
+                applyBenchModeUI(parsed.benchmark.mode);
+            }
+            if (typeof parsed.benchmark.sizes === 'string') {
+                document.getElementById('bench-sizes').value = parsed.benchmark.sizes;
+            }
+            if (typeof parsed.benchmark.generatorCode === 'string') {
+                document.getElementById('bench-gen-code').value = parsed.benchmark.generatorCode;
+            }
+            if (Array.isArray(parsed.benchmark.manualCases) && parsed.benchmark.manualCases.length > 0) {
+                const restoredManual = parsed.benchmark.manualCases
+                    .filter((m) => m && typeof m === 'object')
+                    .slice(0, 5)
+                    .map((m, idx) => ({
+                        id: idx + 1,
+                        n: Number.isFinite(Number(m.n)) ? Number(m.n) : 100,
+                        input: typeof m.input === 'string' ? m.input : '',
+                        expectedOutput: typeof m.expectedOutput === 'string' ? m.expectedOutput : '',
+                    }));
+                if (restoredManual.length > 0) {
+                    manualBenchCases = restoredManual;
+                    nextManualBenchId = manualBenchCases.length + 1;
+                }
+            }
+        }
+        setSaveStatus('saved', 'Saved');
+    } catch {
+        // Malformed JSON or localStorage access failure: keep defaults safely
+        setSaveStatus('error', 'Save failed');
+    }
+}
+
+resetStateBtn.addEventListener('click', () => {
+    const confirmed = window.confirm(
+        'Reset all saved code buffers, test cases, and benchmark settings to defaults?'
+    );
+    if (!confirmed) return;
+
+    if (autosaveTimer) {
+        clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+    }
+
+    try {
+        localStorage.removeItem(STORAGE_KEY);
+        setSaveStatus('saved', 'Saved');
+    } catch {
+        setSaveStatus('error', 'Save failed');
+    }
+
+    languageBuffers = createDefaultBuffers();
+    activeLanguage = 'python';
+    langSelector.value = 'python';
+    editor.setOption('mode', getCodeMirrorMode('python'));
+    setEditorValueSilently(languageBuffers.python);
+    updateLangTabIndicators();
+
+    testCases = createDefaultTestCases();
+    nextCaseId = 2;
+    renderTestCases();
+    testsSummary.className = 'tests-summary';
+    testsSummary.textContent = 'Add cases and click Execute';
+
+    applyBenchModeUI('generator');
+    document.getElementById('bench-sizes').value = DEFAULT_BENCH_SIZES;
+    document.getElementById('bench-gen-code').value = DEFAULT_BENCH_GEN_CODE;
+    manualBenchCases = createDefaultManualBenchCases();
+    nextManualBenchId = 3;
+    renderManualBenchCases();
+});
+
+// Initialize state from localStorage without overwriting restored code with starter templates
+loadSavedState();
+langSelector.value = activeLanguage;
+editor.setOption('mode', getCodeMirrorMode(activeLanguage));
+setEditorValueSilently(languageBuffers[activeLanguage] || '');
+updateLangTabIndicators();
+renderTestCases();
+renderManualBenchCases();

@@ -782,6 +782,53 @@ main {
     padding: 0.3rem 0.6rem;
     font-size: 0.74rem;
     margin-bottom: 0.35rem;
+    flex-shrink: 0;
+}
+
+.save-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid var(--glass-border);
+    margin-bottom: 0.35rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.save-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--success);
+}
+
+.save-status.saving .save-dot {
+    background: var(--warning);
+    animation: pulse 0.8s infinite alternate;
+}
+
+.save-status.saved .save-dot {
+    background: var(--success);
+}
+
+.save-status.error {
+    color: #fca5a5;
+    border-color: rgba(239, 68, 68, 0.35);
+}
+
+.save-status.error .save-dot {
+    background: var(--danger);
+}
+
+.btn-danger-subtle:hover {
+    border-color: rgba(239, 68, 68, 0.45);
+    color: #fca5a5;
 }
 
 .compare-results {
