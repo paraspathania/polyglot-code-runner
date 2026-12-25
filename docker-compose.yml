@@ -1,13 +1,14 @@
-version: '3.8'
-
 services:
   api:
+    build:
+      context: .
+      dockerfile: containers/api/Dockerfile
     image: polyglot-api:latest
     ports:
-      - "3000:3000"
+      - "3001:3000"
     environment:
       - REDIS_URL=redis://redis:6379
-      - HOST_TEMP_DIR=d:/Paras/Self_docs/projects/poly/temp_files
+      - HOST_TEMP_DIR=${HOST_TEMP_DIR}
       - PORT=3000
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -19,5 +20,3 @@ services:
 
   redis:
     image: redis:alpine
-    ports:
-      - "6379:6379"
