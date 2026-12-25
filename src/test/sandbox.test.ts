@@ -144,3 +144,57 @@ test('benchmarks languages with generator, timings, memory, and wrong-answer det
     assert.ok(py10.peakMemKb > 0);
     assert.ok(c10.compileMs > 0);
 });
+
+test('supports Java Main, Solution, CustomRunner, non-public class, syntax error, and missing main', async () => {
+    const mainRes = await postJson('/execute', {
+        language: 'java',
+        code: 'public class Main { public static void main(String[] a){ System.out.println("ok-main"); } }',
+    });
+    assert.equal(mainRes.status, 200);
+    assert.equal(mainRes.data.stdout, 'ok-main');
+
+    const solRes = await postJson('/execute', {
+        language: 'java',
+        code: 'public class Solution { public static void main(String[] a){ System.out.println("ok-solution"); } }',
+    });
+    assert.equal(solRes.status, 200);
+    assert.equal(solRes.data.stdout, 'ok-solution');
+
+    const customRes = await postJson('/execute', {
+        language: 'java',
+        code: 'public class CustomRunner_1 { public static void main(String[] a){ System.out.println("ok-custom"); } }',
+    });
+    assert.equal(customRes.status, 200);
+    assert.equal(customRes.data.stdout, 'ok-custom');
+
+    const nonPubRes = await postJson('/execute', {
+        language: 'java',
+        code: 'class Helper { public static void main(String[] a){ System.out.println("ok-helper"); } }',
+    });
+    assert.equal(nonPubRes.status, 200);
+    assert.equal(nonPubRes.data.stdout, 'ok-helper');
+
+    const syntaxRes = await postJson('/execute', {
+        language: 'java',
+        code: 'public class Broken { public static void main(String[] a){ invalid_syntax } }',
+    });
+    assert.equal(syntaxRes.status, 400);
+    assert.equal(syntaxRes.data.classification, 'Compile Error');
+
+    const noMainRes = await postJson('/execute', {
+        language: 'java',
+        code: 'public class NoMain { public void hi(){} }',
+    });
+    assert.equal(noMainRes.status, 400);
+    assert.equal(noMainRes.data.classification, 'Runtime Error');
+});
+
+test('detects confirmed out-of-memory termination via Docker OOMKilled', async () => {
+    const oomRes = await postJson('/execute', {
+        language: 'python',
+        code: 'x = b"a" * (600 * 1024 * 1024)\nprint(len(x))',
+    });
+    assert.equal(oomRes.status, 400);
+    assert.equal(oomRes.data.classification, 'Out of Memory');
+    assert.match(oomRes.data.error, /Out of memory/i);
+});

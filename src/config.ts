@@ -13,6 +13,7 @@ export const GENERATOR_MAX_OUTPUT_BYTES = 1024 * 1024; // 1 MB for benchmark gen
 export const PIDS_LIMIT = '64';
 export const TMPFS_SPEC = '/tmp:rw,exec,nosuid,nodev,size=32m';
 export const MAX_CONCURRENT_CONTAINERS = 4;
+export const STALE_TEMP_MAX_AGE_MS = Number(process.env.STALE_TEMP_MAX_AGE_MS) || 60 * 60 * 1000; // 1 hour
 
 export interface LanguageConfig {
     fileName: string;
