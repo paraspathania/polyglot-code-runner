@@ -503,7 +503,7 @@ main {
 
 @media (max-height: 680px) {
     .app-container { height: auto; min-height: 100vh; }
-    .pane { min-height: 440px; }
+    .pane { height: clamp(380px, 76vh, 540px); }
 }
 
 @media (max-width: 960px) {
