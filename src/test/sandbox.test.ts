@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const API_URL = process.env.API_URL || 'http://localhost:3001';
+const API_URL = process.env.OMNICODE_API_URL || 'http://localhost:3001';
 
 async function postJson(path: string, body: unknown) {
     const res = await fetch(`${API_URL}${path}`, {
@@ -9,8 +9,12 @@ async function postJson(path: string, body: unknown) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
     });
-    const data = await res.json();
-    return { status: res.status, data };
+    const text = await res.text();
+    try {
+        return { status: res.status, data: JSON.parse(text) };
+    } catch {
+        throw new Error(`Non-JSON response (${res.status}) from ${API_URL}${path}: ${text.slice(0, 200)}`);
+    }
 }
 
 test('executes all five languages with stdin', async () => {
