@@ -549,6 +549,8 @@ function renderSameLanguageCompareResults(results) {
 
             const errA = [caseA?.error, caseA?.stderr].filter(Boolean).join('\n');
             const errB = [caseB?.error, caseB?.stderr].filter(Boolean).join('\n');
+            const expectedText = (caseA?.expectedOutput || '').trim();
+            const showExpected = expectedText.length > 0 && (!caseA?.passed || !caseB?.passed);
 
             return `
                 <div class="same-lang-case-card">
@@ -565,6 +567,7 @@ function renderSameLanguageCompareResults(results) {
                             <div class="diff-box-label">Solution B (${caseB?.runMs ?? 0} ms · ${escapeHtml(caseB?.classification || '')})</div>
                             <pre>${escapeHtml(caseB?.actualOutput || '(empty)')}</pre>
                         </div>
+                        ${showExpected ? `<div class="diff-box" style="grid-column: 1 / -1;"><div class="diff-box-label">Expected Output (from Test Cases)</div><pre>${escapeHtml(caseA.expectedOutput)}</pre></div>` : ''}
                         ${errA ? `<div class="diff-error"><strong>Solution A:</strong> ${escapeHtml(errA)}</div>` : ''}
                         ${errB ? `<div class="diff-error"><strong>Solution B:</strong> ${escapeHtml(errB)}</div>` : ''}
                     </div>

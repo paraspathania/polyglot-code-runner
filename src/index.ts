@@ -186,11 +186,12 @@ app.post('/compare', authMiddleware, heavyRateLimitMiddleware, async (req, res) 
                     const tc = testCases[i] || {};
                     const tcInput = typeof tc.input === 'string' ? tc.input : '';
                     const expectedOutput = typeof tc.expectedOutput === 'string' ? tc.expectedOutput : '';
+                    const hasExpected = expectedOutput.trim().length > 0;
 
                     const outcome = await executeCode(sol.language, sol.code, tcInput, false, true);
-                    const passed =
-                        outcome.ok &&
-                        normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput);
+                    const passed = hasExpected
+                        ? outcome.ok && normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput)
+                        : outcome.ok;
 
                     if (passed) passedCount++;
                     if (!outcome.ok && overallStatus === 'Success') {
