@@ -181,30 +181,58 @@ function runInDocker(
     });
 }
 
-app.post('/execute', async (req, res) => {
-    const { language, code, input } = req.body;
-    if (!language || !code) {
-        return res.status(400).json({ error: 'Language and code are required' });
-    }
+interface ExecuteOutcome {
+    ok: boolean;
+    status: number;
+    source: 'cache' | 'execution';
+    stdout: string;
+    stderr: string;
+    error: string | null;
+    runtimeMs: number;
+}
 
+async function executeCode(
+    language: string,
+    code: string,
+    stdinInput: string,
+    useCache = true
+): Promise<ExecuteOutcome> {
     const langConfig = LANGUAGE_MAP[String(language).toLowerCase()];
     if (!langConfig) {
-        return res.status(400).json({ error: 'Unsupported language' });
+        return {
+            ok: false,
+            status: 400,
+            source: 'execution',
+            stdout: '',
+            stderr: '',
+            error: 'Unsupported language',
+            runtimeMs: 0,
+        };
     }
 
-    const stdinInput = typeof input === 'string' ? input : '';
     const cacheKey = crypto
         .createHash('sha256')
         .update(`${language}:${code}:${stdinInput}`)
         .digest('hex');
 
-    try {
-        const cachedResult = await redisClient.get(cacheKey);
-        if (cachedResult) {
-            return res.json({ source: 'cache', ...JSON.parse(cachedResult) });
+    if (useCache) {
+        try {
+            const cachedResult = await redisClient.get(cacheKey);
+            if (cachedResult) {
+                const parsed = JSON.parse(cachedResult);
+                return {
+                    ok: true,
+                    status: 200,
+                    source: 'cache',
+                    stdout: parsed.stdout ?? '',
+                    stderr: parsed.stderr ?? '',
+                    error: null,
+                    runtimeMs: parsed.runtimeMs ?? 0,
+                };
+            }
+        } catch (e) {
+            console.error('Redis cache error', e);
         }
-    } catch (e) {
-        console.error('Redis cache error', e);
     }
 
     const runId = crypto.randomUUID();
@@ -216,6 +244,8 @@ app.post('/execute', async (req, res) => {
     const normalizedHostTemp = HOST_TEMP_DIR.replace(/\\/g, '/').replace(/\/+$/, '');
     const hostRunDir = `${normalizedHostTemp}/${runId}`;
     const containerFilePath = `/code/${langConfig.fileName}`;
+
+    const startTime = performance.now();
 
     try {
         // Create an isolated per-run directory readable by the non-root runner user
@@ -231,64 +261,169 @@ app.post('/execute', async (req, res) => {
             containerFilePath,
             stdinInput
         );
+        const runtimeMs = Math.round(performance.now() - startTime);
 
         if (runResult.spawnError) {
-            return res.status(500).json({
+            return {
+                ok: false,
+                status: 500,
                 source: 'execution',
                 stdout: runResult.stdout,
                 stderr: runResult.stderr,
                 error: `Failed to start container: ${runResult.spawnError}`,
-            });
+                runtimeMs,
+            };
         }
 
         if (runResult.timedOut) {
-            return res.status(400).json({
+            return {
+                ok: false,
+                status: 400,
                 source: 'execution',
                 stdout: runResult.stdout,
                 stderr: runResult.stderr,
                 error: `Execution timed out after ${EXEC_TIMEOUT_MS / 1000}s`,
-            });
+                runtimeMs,
+            };
         }
 
         if (runResult.outputTruncated) {
-            return res.status(400).json({
+            return {
+                ok: false,
+                status: 400,
                 source: 'execution',
                 stdout: runResult.stdout,
                 stderr: runResult.stderr,
                 error: `Output exceeded ${MAX_OUTPUT_BYTES / 1024}KB limit`,
-            });
+                runtimeMs,
+            };
         }
 
         if (runResult.exitCode !== 0) {
-            return res.status(400).json({
+            return {
+                ok: false,
+                status: 400,
                 source: 'execution',
                 stdout: runResult.stdout,
                 stderr: runResult.stderr,
                 error: `Process exited with code ${runResult.exitCode}`,
-            });
+                runtimeMs,
+            };
         }
 
-        const result = {
+        const toCache = {
+            stdout: runResult.stdout,
+            stderr: runResult.stderr,
+            error: null,
+            runtimeMs,
+        };
+
+        if (useCache) {
+            try {
+                await redisClient.setEx(cacheKey, 3600, JSON.stringify(toCache));
+            } catch (e) {
+                console.error('Redis save error', e);
+            }
+        }
+
+        return {
+            ok: true,
+            status: 200,
             source: 'execution',
             stdout: runResult.stdout,
             stderr: runResult.stderr,
             error: null,
+            runtimeMs,
         };
-
-        try {
-            await redisClient.setEx(cacheKey, 3600, JSON.stringify(result));
-        } catch (e) {
-            console.error('Redis save error', e);
-        }
-
-        return res.json(result);
-    } catch (error: any) {
-        console.error('CRITICAL: Server execution error', error);
-        return res.status(500).json({ error: 'Server Execution failed', details: error.message });
     } finally {
         await fs.rm(localRunDir, { recursive: true, force: true }).catch((err) => {
             console.error(`Failed to clean up run directory ${localRunDir}:`, err);
         });
+    }
+}
+
+app.post('/execute', async (req, res) => {
+    const { language, code, input } = req.body;
+    if (!language || !code) {
+        return res.status(400).json({ error: 'Language and code are required' });
+    }
+
+    const stdinInput = typeof input === 'string' ? input : '';
+    try {
+        const outcome = await executeCode(language, code, stdinInput, true);
+        return res.status(outcome.status).json({
+            source: outcome.source,
+            stdout: outcome.stdout,
+            stderr: outcome.stderr,
+            error: outcome.error,
+        });
+    } catch (error: any) {
+        console.error('CRITICAL: Server execution error', error);
+        return res.status(500).json({ error: 'Server Execution failed', details: error.message });
+    }
+});
+
+function normalizeOutput(text: string): string {
+    return text.replace(/\r\n/g, '\n').trim();
+}
+
+app.post('/grade', async (req, res) => {
+    const { language, code, testCases } = req.body;
+    if (!language || !code) {
+        return res.status(400).json({ error: 'Language and code are required' });
+    }
+    if (!LANGUAGE_MAP[String(language).toLowerCase()]) {
+        return res.status(400).json({ error: 'Unsupported language' });
+    }
+    if (!Array.isArray(testCases) || testCases.length === 0) {
+        return res.status(400).json({ error: 'At least one test case is required' });
+    }
+    if (testCases.length > 20) {
+        return res.status(400).json({ error: 'Maximum 20 test cases allowed per request' });
+    }
+
+    try {
+        const results = [];
+        let passedCount = 0;
+        let totalRuntimeMs = 0;
+
+        for (let i = 0; i < testCases.length; i++) {
+            const tc = testCases[i] || {};
+            const tcInput = typeof tc.input === 'string' ? tc.input : '';
+            const expectedOutput = typeof tc.expectedOutput === 'string' ? tc.expectedOutput : '';
+
+            const outcome = await executeCode(language, code, tcInput, false);
+            const passed =
+                outcome.ok &&
+                normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput);
+
+            if (passed) passedCount++;
+            totalRuntimeMs += outcome.runtimeMs;
+
+            results.push({
+                index: i,
+                passed,
+                input: tcInput,
+                expectedOutput,
+                actualOutput: outcome.stdout,
+                stderr: outcome.stderr,
+                error: outcome.error,
+                runtimeMs: outcome.runtimeMs,
+                source: outcome.source,
+            });
+        }
+
+        return res.json({
+            summary: {
+                passed: passedCount,
+                total: testCases.length,
+                totalRuntimeMs,
+            },
+            results,
+        });
+    } catch (error: any) {
+        console.error('CRITICAL: Server grading error', error);
+        return res.status(500).json({ error: 'Server grading failed', details: error.message });
     }
 });
 

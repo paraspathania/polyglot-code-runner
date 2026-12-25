@@ -126,6 +126,105 @@ const runBtn = document.getElementById('run-btn');
 const terminal = document.getElementById('terminal');
 const statusBadge = document.getElementById('status-badge');
 const statusText = document.getElementById('status-text');
+const addCaseBtn = document.getElementById('add-case-btn');
+const testCasesList = document.getElementById('test-cases-list');
+const testsSummary = document.getElementById('tests-summary');
+const rightTabs = document.querySelectorAll('.tab[data-panel]');
+
+let activeRightPanel = 'terminal';
+let testCases = [
+    { id: 1, input: 'OmniCode', expectedOutput: 'Hello, OmniCode! Welcome to OmniCode.', result: null }
+];
+let nextCaseId = 2;
+
+rightTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+        const target = tab.getAttribute('data-panel');
+        if (!target) return;
+        activeRightPanel = target;
+        rightTabs.forEach((t) => t.classList.toggle('active', t === tab));
+        document.getElementById('panel-terminal').classList.toggle('active', target === 'terminal');
+        document.getElementById('panel-tests').classList.toggle('active', target === 'tests');
+    });
+});
+
+function renderTestCases() {
+    testCasesList.innerHTML = '';
+    testCases.forEach((tc, idx) => {
+        const card = document.createElement('div');
+        const stateClass = tc.result ? (tc.result.passed ? 'passed' : 'failed') : '';
+        card.className = `test-case-card ${stateClass}`;
+
+        const badgeClass = tc.result ? (tc.result.passed ? 'pass' : 'fail') : 'pending';
+        const badgeText = tc.result ? (tc.result.passed ? 'PASS' : 'FAIL') : 'PENDING';
+        const runtimeHtml = tc.result ? `<span class="case-runtime">${tc.result.runtimeMs}ms</span>` : '';
+
+        let diffHtml = '';
+        if (tc.result) {
+            const actual = tc.result.actualOutput || '(empty)';
+            const expected = tc.expectedOutput || '(empty)';
+            const errMsg = [tc.result.error, tc.result.stderr].filter(Boolean).join('\n');
+            diffHtml = `
+                <div class="test-result-diff">
+                    <div class="diff-box">
+                        <div class="diff-box-label">Actual Output</div>
+                        <pre>${escapeHtml(actual)}</pre>
+                    </div>
+                    <div class="diff-box">
+                        <div class="diff-box-label">Expected Output</div>
+                        <pre>${escapeHtml(expected)}</pre>
+                    </div>
+                    ${errMsg ? `<div class="diff-error">${escapeHtml(errMsg)}</div>` : ''}
+                </div>
+            `;
+        }
+
+        card.innerHTML = `
+            <div class="test-case-header">
+                <div class="test-case-title">
+                    <span>Case #${idx + 1}</span>
+                    <span class="case-badge ${badgeClass}">${badgeText}</span>
+                    ${runtimeHtml}
+                </div>
+                <button type="button" class="remove-case-btn" title="Remove case" aria-label="Remove case">&times;</button>
+            </div>
+            <div class="test-case-grid">
+                <div class="test-field">
+                    <label>Input (stdin)</label>
+                    <textarea class="tc-input" placeholder="stdin...">${escapeHtml(tc.input)}</textarea>
+                </div>
+                <div class="test-field">
+                    <label>Expected Output (stdout)</label>
+                    <textarea class="tc-expected" placeholder="expected stdout...">${escapeHtml(tc.expectedOutput)}</textarea>
+                </div>
+            </div>
+            ${diffHtml}
+        `;
+
+        card.querySelector('.tc-input').addEventListener('input', (e) => {
+            tc.input = e.target.value;
+            tc.result = null;
+        });
+        card.querySelector('.tc-expected').addEventListener('input', (e) => {
+            tc.expectedOutput = e.target.value;
+            tc.result = null;
+        });
+        card.querySelector('.remove-case-btn').addEventListener('click', () => {
+            if (testCases.length <= 1) return;
+            testCases = testCases.filter((item) => item.id !== tc.id);
+            renderTestCases();
+        });
+
+        testCasesList.appendChild(card);
+    });
+}
+
+addCaseBtn.addEventListener('click', () => {
+    testCases.push({ id: nextCaseId++, input: '', expectedOutput: '', result: null });
+    renderTestCases();
+});
+
+renderTestCases();
 
 langSelector.addEventListener('change', (e) => {
     const lang = e.target.value;
@@ -144,8 +243,7 @@ document.querySelectorAll('.sys-time').forEach(el => el.textContent = getSysTime
 runBtn.addEventListener('click', async () => {
     const code = editor.getValue();
     const language = langSelector.value;
-    const input = document.getElementById('stdin-input').value;
-    
+
     if (!code.trim()) return;
 
     // Update UI for loading state
@@ -159,32 +257,73 @@ runBtn.addEventListener('click', async () => {
         document.head.appendChild(style);
     }
 
-    terminal.innerHTML = `<div class="welcome-msg"><span class="sys-time">${getSysTime()}</span> Container provisioning...</div>`;
     setStatus('running', 'Running');
-    
-    const startTime = performance.now();
 
     try {
-        const response = await fetch('/execute', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ language, code, input })
-        });
+        if (activeRightPanel === 'tests') {
+            testsSummary.className = 'tests-summary';
+            testsSummary.textContent = `Running ${testCases.length} test case(s)...`;
 
-        const result = await response.json();
-        const executionTime = (performance.now() - startTime).toFixed(0);
+            const response = await fetch('/grade', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    language,
+                    code,
+                    testCases: testCases.map((tc) => ({
+                        input: tc.input,
+                        expectedOutput: tc.expectedOutput,
+                    })),
+                }),
+            });
 
-        if (!response.ok) {
-            setStatus('error', 'Failed');
-            renderOutput(result.stdout, result.stderr, result.error || 'Execution failed', executionTime, result.source);
+            const data = await response.json();
+            if (!response.ok) {
+                setStatus('error', 'Failed');
+                testsSummary.className = 'tests-summary has-fail';
+                testsSummary.textContent = data.error || 'Grading failed';
+            } else {
+                const { passed, total, totalRuntimeMs } = data.summary;
+                data.results.forEach((res, idx) => {
+                    if (testCases[idx]) testCases[idx].result = res;
+                });
+                renderTestCases();
+
+                const allPassed = passed === total;
+                setStatus(allPassed ? 'success' : 'error', allPassed ? 'Passed' : 'Failed');
+                testsSummary.className = `tests-summary ${allPassed ? 'all-pass' : 'has-fail'}`;
+                testsSummary.textContent = `${passed} / ${total} Passed • ${totalRuntimeMs}ms`;
+            }
         } else {
-            setStatus('success', 'Success');
-            renderOutput(result.stdout, result.stderr, null, executionTime, result.source);
-        }
+            const input = document.getElementById('stdin-input').value;
+            terminal.innerHTML = `<div class="welcome-msg"><span class="sys-time">${getSysTime()}</span> Container provisioning...</div>`;
+            const startTime = performance.now();
 
+            const response = await fetch('/execute', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ language, code, input })
+            });
+
+            const result = await response.json();
+            const executionTime = (performance.now() - startTime).toFixed(0);
+
+            if (!response.ok) {
+                setStatus('error', 'Failed');
+                renderOutput(result.stdout, result.stderr, result.error || 'Execution failed', executionTime, result.source);
+            } else {
+                setStatus('success', 'Success');
+                renderOutput(result.stdout, result.stderr, null, executionTime, result.source);
+            }
+        }
     } catch (err) {
         setStatus('error', 'Error');
-        renderOutput('', '', 'Network error: Could not reach the API. Is it running?', '-', 'none');
+        if (activeRightPanel === 'tests') {
+            testsSummary.className = 'tests-summary has-fail';
+            testsSummary.textContent = 'Network error: Could not reach the API.';
+        } else {
+            renderOutput('', '', 'Network error: Could not reach the API. Is it running?', '-', 'none');
+        }
     } finally {
         runBtn.disabled = false;
         runBtn.innerHTML = '<svg class="run-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> <span>Execute</span>';
