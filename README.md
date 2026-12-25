@@ -6,11 +6,13 @@
 
 ## Features
 
-- **TypeScript REST API** (`POST /execute`) that writes code to a temp file and executes it inside isolated Docker runners.
-- **Secure Runners**: Python, Node.js, C, C++, and Java runners running as non-root users with strict resource limits.
-- **Redis Cache**: Caching execution results based on content hash.
-- **Automation**: Full lifecycle automation via `scripts/manage.sh`.
-- **Orchestration**: Docker Compose orchestration for API and Redis services.
+- **TypeScript REST API** (`POST /execute`, `/grade`, `/compare`, `/benchmark`) executing untrusted code inside isolated Docker runners.
+- **Secure Runners**: Python, Node.js, C, C++, and Java runners running as non-root users with `--read-only`, `--pids-limit`, `--cap-drop=ALL`, `--security-opt no-new-privileges`, `--network none`, and per-run isolated `/code` mounts.
+- **Test Case Grader**: Add `stdin` + expected `stdout` pairs in the UI and inspect pass/fail, actual vs. expected output, and runtime per case.
+- **Multi-Language Comparison**: Separate editor tabs per language; run all filled tabs sequentially on the same test cases with in-container compile and run times (uncached).
+- **Benchmark Mode**: Supply increasing `n` inputs or a sandboxed generator script (`n = 100, 1,000, 10,000`), run 1 warm-up + 5 measured iterations per case, flag wrong answers/timeouts/OOMs, and plot median run time vs. `n` on a line chart.
+- **Redis Cache**: Caching single-run `POST /execute` results by content hash (internal network only).
+- **Automation & Tests**: Lifecycle automation via `scripts/manage.sh` and integration tests in `src/test/sandbox.test.ts` (`npm test`).
 
 ## Project Structure
 
@@ -31,9 +33,10 @@ docker-compose.yml  # API + Redis orchestration
 
 The provided `manage.sh` script automates the full lifecycle of the environment.
 
-### Using the Web Application (New!)
-Just navigate to [http://localhost:3000](http://localhost:3000) in your browser!
-The application comes with a fully-featured, glassmorphic code editor right in your browser. Select your language, write your code, and hit "Run".
+### Using the Web Application
+1. Copy `.env.example` to `.env` and set `HOST_TEMP_DIR` to the absolute path of `temp_files/` on your machine.
+2. Start the stack (`docker compose up -d --build`) and open [http://localhost:3001](http://localhost:3001) in your browser!
+3. Use the per-language editor tabs (`Python`, `Node.js`, `C`, `C++`, `Java`) and switch between **Terminal Output**, **Test Cases**, **Compare**, and **Benchmark** in the right pane.
 
 ```bash
 # 1. Verify Docker/Git, create temp directories, and pull base images
@@ -52,20 +55,25 @@ bash scripts/manage.sh logs
 bash scripts/manage.sh clean
 ```
 
-## API Usage (`POST /execute`)
+## API Usage
 
-You can execute code by sending a JSON payload to `http://localhost:3000/execute`.
+| Endpoint | Purpose |
+|---|---|
+| `POST /execute` | Run a single `{ language, code, input }` snippet (Redis-cached) |
+| `POST /grade` | Grade `{ language, code, testCases }` and return per-case pass/fail + runtime |
+| `POST /compare` | Run `{ solutions, testCases }` sequentially with in-container `compileMs` & `runMs` |
+| `POST /benchmark` | Run 1 warm-up + 5 measured iterations per `(language, n)` with median/min/max & peak memory |
 
-**Python Example:**
+**Python Example (`POST /execute`):**
 ```bash
-curl -X POST http://localhost:3000/execute \
+curl -X POST http://localhost:3001/execute \
      -H "Content-Type: application/json" \
      -d '{"language": "python", "code": "print(\"Hello OmniCode!\")"}'
 ```
 
-**Node.js Example:**
+**Node.js Example (`POST /execute`):**
 ```bash
-curl -X POST http://localhost:3000/execute \
+curl -X POST http://localhost:3001/execute \
      -H "Content-Type: application/json" \
      -d '{"language": "nodejs", "code": "console.log(\"Hello OmniCode!\")"}'
 ```
@@ -105,8 +113,8 @@ Every push to `main` runs the GitHub Actions workflow (`.github/workflows/ci.yml
 
 | Platform | Secret name | Value |
 |---|---|---|
-| GitHub Actions | `DOCKERHUB_USERNAME` | Your Docker Hub username |
-| GitHub Actions | `DOCKERHUB_TOKEN` | Docker Hub access token |
+| GitHub Actions | `DOCKER_USERNAME` | Your Docker Hub username |
+| GitHub Actions | `DOCKER_PASSWORD` | Docker Hub access token |
 | Jenkins | `dockerhub-credentials` | Username + password credential |
 
 ## Security Best Practices

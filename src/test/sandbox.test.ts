@@ -140,7 +140,7 @@ test('benchmarks languages with generator, timings, memory, and wrong-answer det
     assert.equal(py10.status, 'ok');
     assert.equal(c10.status, 'ok');
     assert.equal(js10.status, 'wrong_answer');
-    assert.ok(py10.medianRunMs >= 0 && py10.minRunMs <= py10.medianRunMs && py10.medianRunMs <= py10.maxRunMs);
+    assert.ok(py10.medianRunMs > 0 && py10.minRunMs <= py10.medianRunMs && py10.medianRunMs <= py10.maxRunMs);
     assert.ok(py10.peakMemKb > 0);
-    assert.ok(c10.compileMs >= 0);
+    assert.ok(c10.compileMs > 0);
 });

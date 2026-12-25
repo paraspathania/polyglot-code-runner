@@ -108,7 +108,8 @@ function runInDocker(
     runnerImage: string,
     containerFilePath: string,
     input: string,
-    timedShellCmd?: string
+    timedShellCmd?: string,
+    maxOutputBytes = MAX_OUTPUT_BYTES
 ): Promise<DockerRunResult> {
     return new Promise((resolve) => {
         const dockerArgs = [
@@ -148,15 +149,15 @@ function runInDocker(
             chunks: Buffer[],
             currentBytes: number
         ): number => {
-            if (currentBytes >= MAX_OUTPUT_BYTES) {
+            if (currentBytes >= maxOutputBytes) {
                 outputTruncated = true;
                 return currentBytes;
             }
-            const remaining = MAX_OUTPUT_BYTES - currentBytes;
+            const remaining = maxOutputBytes - currentBytes;
             if (chunk.length > remaining) {
                 chunks.push(chunk.subarray(0, remaining));
                 outputTruncated = true;
-                return MAX_OUTPUT_BYTES;
+                return maxOutputBytes;
             }
             chunks.push(chunk);
             return currentBytes + chunk.length;
@@ -213,9 +214,9 @@ function runInDocker(
             }
 
             if (outputTruncated) {
-                const notice = `\n[Output truncated at ${MAX_OUTPUT_BYTES / 1024}KB limit]`;
-                if (stdoutBytes >= MAX_OUTPUT_BYTES) stdout += notice;
-                if (stderrBytes >= MAX_OUTPUT_BYTES) stderr += notice;
+                const notice = `\n[Output truncated at ${Math.round(maxOutputBytes / 1024)}KB limit]`;
+                if (stdoutBytes >= maxOutputBytes) stdout += notice;
+                if (stderrBytes >= maxOutputBytes) stderr += notice;
             }
 
             resolve({
@@ -257,7 +258,8 @@ async function executeCode(
     code: string,
     stdinInput: string,
     useCache = true,
-    measureTiming = false
+    measureTiming = false,
+    maxOutputBytes = MAX_OUTPUT_BYTES
 ): Promise<ExecuteOutcome> {
     const langConfig = LANGUAGE_MAP[String(language).toLowerCase()];
     if (!langConfig) {
@@ -326,7 +328,8 @@ async function executeCode(
             langConfig.image,
             containerFilePath,
             stdinInput,
-            measureTiming ? langConfig.timedShellCmd : undefined
+            measureTiming ? langConfig.timedShellCmd : undefined,
+            maxOutputBytes
         );
         const runtimeMs = Math.round(performance.now() - startTime);
 
@@ -365,7 +368,7 @@ async function executeCode(
                 source: 'execution',
                 stdout: runResult.stdout,
                 stderr: runResult.stderr,
-                error: `Output exceeded ${MAX_OUTPUT_BYTES / 1024}KB limit`,
+                error: `Output exceeded ${Math.round(maxOutputBytes / 1024)}KB limit`,
                 runtimeMs,
                 compileMs: runResult.compileMs,
                 runMs: runResult.runMs,
@@ -529,50 +532,50 @@ app.post('/compare', async (req, res) => {
     }
 
     try {
-        const results = await Promise.all(
-            solutions.map(async (sol: { language: string; code: string }) => {
-                let passedCount = 0;
-                let totalCompileMs = 0;
-                let totalRunMs = 0;
-                const cases = [];
+        const results = [];
+        // Run sequentially so languages do not compete for CPU during timing comparison
+        for (const sol of solutions as Array<{ language: string; code: string }>) {
+            let passedCount = 0;
+            let totalCompileMs = 0;
+            let totalRunMs = 0;
+            const cases = [];
 
-                for (let i = 0; i < testCases.length; i++) {
-                    const tc = testCases[i] || {};
-                    const tcInput = typeof tc.input === 'string' ? tc.input : '';
-                    const expectedOutput = typeof tc.expectedOutput === 'string' ? tc.expectedOutput : '';
+            for (let i = 0; i < testCases.length; i++) {
+                const tc = testCases[i] || {};
+                const tcInput = typeof tc.input === 'string' ? tc.input : '';
+                const expectedOutput = typeof tc.expectedOutput === 'string' ? tc.expectedOutput : '';
 
-                    // Never use cached results for comparison timings
-                    const outcome = await executeCode(sol.language, sol.code, tcInput, false, true);
-                    const passed =
-                        outcome.ok &&
-                        normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput);
+                // Never use cached results for comparison timings
+                const outcome = await executeCode(sol.language, sol.code, tcInput, false, true);
+                const passed =
+                    outcome.ok &&
+                    normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput);
 
-                    if (passed) passedCount++;
-                    totalCompileMs += outcome.compileMs;
-                    totalRunMs += outcome.runMs;
+                if (passed) passedCount++;
+                totalCompileMs += outcome.compileMs;
+                totalRunMs += outcome.runMs;
 
-                    cases.push({
-                        index: i,
-                        passed,
-                        actualOutput: outcome.stdout,
-                        expectedOutput,
-                        stderr: outcome.stderr,
-                        error: outcome.error,
-                        compileMs: outcome.compileMs,
-                        runMs: outcome.runMs,
-                    });
-                }
+                cases.push({
+                    index: i,
+                    passed,
+                    actualOutput: outcome.stdout,
+                    expectedOutput,
+                    stderr: outcome.stderr,
+                    error: outcome.error,
+                    compileMs: outcome.compileMs,
+                    runMs: outcome.runMs,
+                });
+            }
 
-                return {
-                    language: sol.language,
-                    passed: passedCount,
-                    total: testCases.length,
-                    compileMs: Math.round(totalCompileMs * 10) / 10,
-                    runMs: Math.round(totalRunMs * 10) / 10,
-                    cases,
-                };
-            })
-        );
+            results.push({
+                language: sol.language,
+                passed: passedCount,
+                total: testCases.length,
+                compileMs: Math.round(totalCompileMs * 10) / 10,
+                runMs: Math.round(totalRunMs * 10) / 10,
+                cases,
+            });
+        }
 
         return res.json({ results });
     } catch (error: any) {
@@ -581,8 +584,9 @@ app.post('/compare', async (req, res) => {
     }
 });
 
-const BENCHMARK_TIMEOUT_MS = 15_000;
-const BENCHMARK_OVERALL_LIMIT_MS = 90_000;
+const BENCHMARK_TIMEOUT_MS = 30_000;
+const BENCHMARK_OVERALL_LIMIT_MS = 120_000;
+const GENERATOR_MAX_OUTPUT_BYTES = 1024 * 1024; // 1 MB for generated benchmark inputs
 
 interface BenchmarkSpec {
     compileCmd: string;
@@ -855,7 +859,14 @@ app.post('/benchmark', async (req, res) => {
             }
 
             for (const n of sizes) {
-                const genOutcome = await executeCode(genLang, genCode, String(n), false, false);
+                const genOutcome = await executeCode(
+                    genLang,
+                    genCode,
+                    String(n),
+                    false,
+                    false,
+                    GENERATOR_MAX_OUTPUT_BYTES
+                );
                 if (!genOutcome.ok) {
                     return res.status(400).json({
                         error: `Generator failed for n=${n}: ${genOutcome.error || genOutcome.stderr}`,

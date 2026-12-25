@@ -15,6 +15,8 @@ case "$COMMAND" in
         mkdir -p temp_files
         docker pull python:3.11-alpine
         docker pull node:20-alpine
+        docker pull alpine:3.19
+        docker pull eclipse-temurin:21-alpine
         docker pull redis:alpine
         echo -e "${GREEN}Setup complete.${NC}"
         ;;
@@ -24,6 +26,9 @@ case "$COMMAND" in
         echo "Tagging with $COMMIT"
         docker build -t polyglot-runner-python:$COMMIT -t polyglot-runner-python:latest -f containers/python/Dockerfile .
         docker build -t polyglot-runner-nodejs:$COMMIT -t polyglot-runner-nodejs:latest -f containers/nodejs/Dockerfile .
+        docker build -t polyglot-runner-c:$COMMIT -t polyglot-runner-c:latest -f containers/c/Dockerfile .
+        docker build -t polyglot-runner-cpp:$COMMIT -t polyglot-runner-cpp:latest -f containers/cpp/Dockerfile .
+        docker build -t polyglot-runner-java:$COMMIT -t polyglot-runner-java:latest -f containers/java/Dockerfile .
         docker build -t polyglot-api:$COMMIT -t polyglot-api:latest -f containers/api/Dockerfile .
         echo -e "${GREEN}Build complete.${NC}"
         ;;

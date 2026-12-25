@@ -137,3 +137,57 @@ jobs:
             ${{ secrets.DOCKER_USERNAME }}/polyglot-runner-java:${{ steps.meta.outputs.short_sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # ─────────────────────────────────────────────────────────────
+  # Job 3 – Build images locally, boot stack, run integration tests
+  # ─────────────────────────────────────────────────────────────
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    needs: build-typescript
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: src/package-lock.json
+
+      - name: Build runner & API images
+        run: |
+          docker build -t polyglot-runner-python:latest -f containers/python/Dockerfile .
+          docker build -t polyglot-runner-nodejs:latest -f containers/nodejs/Dockerfile .
+          docker build -t polyglot-runner-c:latest -f containers/c/Dockerfile .
+          docker build -t polyglot-runner-cpp:latest -f containers/cpp/Dockerfile .
+          docker build -t polyglot-runner-java:latest -f containers/java/Dockerfile .
+          docker build -t polyglot-api:latest -f containers/api/Dockerfile .
+
+      - name: Configure .env and start stack
+        run: |
+          mkdir -p temp_files
+          echo "HOST_TEMP_DIR=${{ github.workspace }}/temp_files" > .env
+          docker compose up -d
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3001/ > /dev/null; then
+              echo "API is ready"
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Run sandbox integration tests
+        working-directory: src
+        env:
+          OMNICODE_API_URL: http://localhost:3001
+        run: |
+          npm ci
+          npm run build
+          npm test
+
+      - name: Tear down stack
+        if: always()
+        run: docker compose down -v
