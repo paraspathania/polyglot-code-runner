@@ -10,6 +10,7 @@ import {
 import { authMiddleware, rateLimitMiddleware } from './middleware';
 import {
     BenchmarkCellResult,
+    cleanupStaleTempDirs,
     executeCode,
     normalizeOutput,
     runBenchmarkCell,
@@ -34,6 +35,7 @@ app.post('/execute', authMiddleware, rateLimitMiddleware, async (req, res) => {
         const outcome = await executeCode(language, code, stdinInput, true);
         return res.status(outcome.status).json({
             source: outcome.source,
+            classification: outcome.classification,
             stdout: outcome.stdout,
             stderr: outcome.stderr,
             error: outcome.error,
@@ -80,6 +82,7 @@ app.post('/grade', authMiddleware, rateLimitMiddleware, async (req, res) => {
             results.push({
                 index: i,
                 passed,
+                classification: outcome.classification,
                 input: tcInput,
                 expectedOutput,
                 actualOutput: outcome.stdout,
@@ -154,6 +157,7 @@ app.post('/compare', authMiddleware, rateLimitMiddleware, async (req, res) => {
                     cases.push({
                         index: i,
                         passed,
+                        classification: outcome.classification,
                         actualOutput: outcome.stdout,
                         expectedOutput,
                         stderr: outcome.stderr,
@@ -320,4 +324,11 @@ app.post('/benchmark', authMiddleware, rateLimitMiddleware, async (req, res) => 
 
 app.listen(PORT, () => {
     console.log(`Polyglot API listening on port ${PORT}`);
+    cleanupStaleTempDirs()
+        .then(({ removed, errors }) => {
+            if (removed.length > 0 || errors > 0) {
+                console.log(`Startup temp cleanup: removed ${removed.length} stale dir(s), ${errors} error(s)`);
+            }
+        })
+        .catch((err) => console.error('Startup temp cleanup failed:', err));
 });

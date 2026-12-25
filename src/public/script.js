@@ -588,7 +588,7 @@ runBtn.addEventListener('click', async () => {
                     error: allPassed ? null : (firstErrCase?.error || `${total - passed} of ${total} test case(s) failed`),
                     status: allPassed
                         ? 'Success'
-                        : classifyExecutionStatus(language, false, firstErrCase?.error || '', firstErrCase?.stderr || ''),
+                        : (firstErrCase?.classification || classifyExecutionStatus(language, false, firstErrCase?.error || '', firstErrCase?.stderr || '')),
                     runtimeMs: typeof totalRuntimeMs === 'number' ? totalRuntimeMs : null,
                     memoryKb: null,
                 });
@@ -619,7 +619,7 @@ runBtn.addEventListener('click', async () => {
                         stdout: result.stdout || '',
                         stderr: result.stderr || '',
                         error: result.error || 'Execution failed',
-                        status: classifyExecutionStatus(language, false, result.error || '', result.stderr || ''),
+                        status: result.classification || classifyExecutionStatus(language, false, result.error || '', result.stderr || ''),
                         runtimeMs: executionTime,
                         memoryKb: null,
                     });
@@ -1321,7 +1321,7 @@ function addHistoryEntry(partial) {
 
 function historyStatusClass(status) {
     if (status === 'Success') return 'pass';
-    if (status === 'Timeout' || status === 'OOM') return 'warn';
+    if (status === 'Timeout' || status === 'OOM' || status === 'Out of Memory') return 'warn';
     return 'fail';
 }
 
