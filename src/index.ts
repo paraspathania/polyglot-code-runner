@@ -25,6 +25,34 @@ const EXEC_TIMEOUT_MS = 10_000;
 const MAX_OUTPUT_BYTES = 64 * 1024; // 64 KB per stream
 const PIDS_LIMIT = '64';
 const TMPFS_SPEC = '/tmp:rw,exec,nosuid,nodev,size=32m';
+const MAX_CONCURRENT_CONTAINERS = 4;
+
+// Global cap on concurrently running containers across all endpoints
+let activeContainers = 0;
+const containerWaiters: Array<() => void> = [];
+
+async function withContainerSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (activeContainers >= MAX_CONCURRENT_CONTAINERS) {
+        await new Promise<void>((resolve) => containerWaiters.push(resolve));
+    }
+    activeContainers++;
+    try {
+        return await fn();
+    } finally {
+        activeContainers--;
+        const next = containerWaiters.shift();
+        if (next) next();
+    }
+}
+
+// Shared sequential queue for /compare and /benchmark so concurrent requests don't skew timings
+let timedJobTail: Promise<void> = Promise.resolve();
+
+function runExclusiveTimedJob<T>(fn: () => Promise<T>): Promise<T> {
+    const run = timedJobTail.then(fn, fn);
+    timedJobTail = run.then(() => undefined, () => undefined);
+    return run;
+}
 
 interface LanguageConfig {
     fileName: string;
@@ -111,7 +139,7 @@ function runInDocker(
     timedShellCmd?: string,
     maxOutputBytes = MAX_OUTPUT_BYTES
 ): Promise<DockerRunResult> {
-    return new Promise((resolve) => {
+    return withContainerSlot(() => new Promise((resolve) => {
         const dockerArgs = [
             'run',
             '-i',
@@ -238,7 +266,7 @@ function runInDocker(
         child.on('close', (code) => {
             finish(code, null);
         });
-    });
+    }));
 }
 
 interface ExecuteOutcome {
@@ -532,50 +560,53 @@ app.post('/compare', async (req, res) => {
     }
 
     try {
-        const results = [];
-        // Run sequentially so languages do not compete for CPU during timing comparison
-        for (const sol of solutions as Array<{ language: string; code: string }>) {
-            let passedCount = 0;
-            let totalCompileMs = 0;
-            let totalRunMs = 0;
-            const cases = [];
+        const results = await runExclusiveTimedJob(async () => {
+            const collected = [];
+            // Run sequentially so languages do not compete for CPU during timing comparison
+            for (const sol of solutions as Array<{ language: string; code: string }>) {
+                let passedCount = 0;
+                let totalCompileMs = 0;
+                let totalRunMs = 0;
+                const cases = [];
 
-            for (let i = 0; i < testCases.length; i++) {
-                const tc = testCases[i] || {};
-                const tcInput = typeof tc.input === 'string' ? tc.input : '';
-                const expectedOutput = typeof tc.expectedOutput === 'string' ? tc.expectedOutput : '';
+                for (let i = 0; i < testCases.length; i++) {
+                    const tc = testCases[i] || {};
+                    const tcInput = typeof tc.input === 'string' ? tc.input : '';
+                    const expectedOutput = typeof tc.expectedOutput === 'string' ? tc.expectedOutput : '';
 
-                // Never use cached results for comparison timings
-                const outcome = await executeCode(sol.language, sol.code, tcInput, false, true);
-                const passed =
-                    outcome.ok &&
-                    normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput);
+                    // Never use cached results for comparison timings
+                    const outcome = await executeCode(sol.language, sol.code, tcInput, false, true);
+                    const passed =
+                        outcome.ok &&
+                        normalizeOutput(outcome.stdout) === normalizeOutput(expectedOutput);
 
-                if (passed) passedCount++;
-                totalCompileMs += outcome.compileMs;
-                totalRunMs += outcome.runMs;
+                    if (passed) passedCount++;
+                    totalCompileMs += outcome.compileMs;
+                    totalRunMs += outcome.runMs;
 
-                cases.push({
-                    index: i,
-                    passed,
-                    actualOutput: outcome.stdout,
-                    expectedOutput,
-                    stderr: outcome.stderr,
-                    error: outcome.error,
-                    compileMs: outcome.compileMs,
-                    runMs: outcome.runMs,
+                    cases.push({
+                        index: i,
+                        passed,
+                        actualOutput: outcome.stdout,
+                        expectedOutput,
+                        stderr: outcome.stderr,
+                        error: outcome.error,
+                        compileMs: outcome.compileMs,
+                        runMs: outcome.runMs,
+                    });
+                }
+
+                collected.push({
+                    language: sol.language,
+                    passed: passedCount,
+                    total: testCases.length,
+                    compileMs: Math.round(totalCompileMs * 10) / 10,
+                    runMs: Math.round(totalRunMs * 10) / 10,
+                    cases,
                 });
             }
-
-            results.push({
-                language: sol.language,
-                passed: passedCount,
-                total: testCases.length,
-                compileMs: Math.round(totalCompileMs * 10) / 10,
-                runMs: Math.round(totalRunMs * 10) / 10,
-                cases,
-            });
-        }
+            return collected;
+        });
 
         return res.json({ results });
     } catch (error: any) {
@@ -678,8 +709,8 @@ async function runBenchmarkCell(
         await fs.chmod(localFilePath, 0o644);
 
         const benchCmd = buildBenchmarkShellCmd(spec);
-        // Use a dedicated spawn with BENCHMARK_TIMEOUT_MS
-        const runResult = await new Promise<DockerRunResult>((resolve) => {
+        // Use a dedicated spawn with BENCHMARK_TIMEOUT_MS, bounded by global container cap
+        const runResult = await withContainerSlot(() => new Promise<DockerRunResult>((resolve) => {
             const dockerArgs = [
                 'run', '-i', '--rm',
                 '--name', containerName,
@@ -758,7 +789,7 @@ async function runBenchmarkCell(
 
             child.on('error', (err) => done(null, err.message));
             child.on('close', (code) => done(code, null));
-        });
+        }));
 
         let stderr = runResult.stderr;
         const benchMatch = stderr.match(/__OMNI_BENCH__:(OK|COMPILE_ERR):(\d+):(\d+):(\d+):([0-9,]+)/);
@@ -840,117 +871,125 @@ app.post('/benchmark', async (req, res) => {
         }
     }
 
-    const overallStart = performance.now();
-    const resolvedCases: Array<{ n: number; input: string; expectedOutput?: string }> = [];
-
     try {
-        if (mode === 'generator') {
-            const genLang = generator?.language === 'nodejs' ? 'nodejs' : 'python';
-            const genCode = typeof generator?.code === 'string' ? generator.code : '';
-            const sizes: number[] = Array.isArray(generator?.sizes)
-                ? generator.sizes.map(Number).filter((x: number) => Number.isFinite(x) && x > 0)
-                : [100, 1000, 10000];
+        const payload = await runExclusiveTimedJob(async () => {
+            const overallStart = performance.now();
+            const resolvedCases: Array<{ n: number; input: string; expectedOutput?: string }> = [];
 
-            if (!genCode.trim()) {
-                return res.status(400).json({ error: 'Generator script is required' });
-            }
-            if (sizes.length === 0 || sizes.length > 5) {
-                return res.status(400).json({ error: 'Provide 1 to 5 n values' });
-            }
+            if (mode === 'generator') {
+                const genLang = generator?.language === 'nodejs' ? 'nodejs' : 'python';
+                const genCode = typeof generator?.code === 'string' ? generator.code : '';
+                const sizes: number[] = Array.isArray(generator?.sizes)
+                    ? generator.sizes.map(Number).filter((x: number) => Number.isFinite(x) && x > 0)
+                    : [100, 1000, 10000];
 
-            for (const n of sizes) {
-                const genOutcome = await executeCode(
-                    genLang,
-                    genCode,
-                    String(n),
-                    false,
-                    false,
-                    GENERATOR_MAX_OUTPUT_BYTES
-                );
-                if (!genOutcome.ok) {
-                    return res.status(400).json({
-                        error: `Generator failed for n=${n}: ${genOutcome.error || genOutcome.stderr}`,
+                if (!genCode.trim()) {
+                    return { status: 400, body: { error: 'Generator script is required' } };
+                }
+                if (sizes.length === 0 || sizes.length > 5) {
+                    return { status: 400, body: { error: 'Provide 1 to 5 n values' } };
+                }
+
+                for (const n of sizes) {
+                    const genOutcome = await executeCode(
+                        genLang,
+                        genCode,
+                        String(n),
+                        false,
+                        false,
+                        GENERATOR_MAX_OUTPUT_BYTES
+                    );
+                    if (!genOutcome.ok) {
+                        return {
+                            status: 400,
+                            body: { error: `Generator failed for n=${n}: ${genOutcome.error || genOutcome.stderr}` },
+                        };
+                    }
+                    resolvedCases.push({ n, input: genOutcome.stdout });
+                }
+            } else {
+                if (!Array.isArray(cases) || cases.length === 0 || cases.length > 5) {
+                    return { status: 400, body: { error: 'Provide 1 to 5 manual benchmark cases' } };
+                }
+                for (let i = 0; i < cases.length; i++) {
+                    const c = cases[i] || {};
+                    const n = Number(c.n) || i + 1;
+                    resolvedCases.push({
+                        n,
+                        input: typeof c.input === 'string' ? c.input : '',
+                        expectedOutput: typeof c.expectedOutput === 'string' && c.expectedOutput.length > 0
+                            ? c.expectedOutput
+                            : undefined,
                     });
                 }
-                resolvedCases.push({ n, input: genOutcome.stdout });
             }
-        } else {
-            if (!Array.isArray(cases) || cases.length === 0 || cases.length > 5) {
-                return res.status(400).json({ error: 'Provide 1 to 5 manual benchmark cases' });
-            }
-            for (let i = 0; i < cases.length; i++) {
-                const c = cases[i] || {};
-                const n = Number(c.n) || i + 1;
-                resolvedCases.push({
-                    n,
-                    input: typeof c.input === 'string' ? c.input : '',
-                    expectedOutput: typeof c.expectedOutput === 'string' && c.expectedOutput.length > 0
-                        ? c.expectedOutput
-                        : undefined,
-                });
-            }
-        }
 
-        const results: BenchmarkCellResult[] = [];
-        let overallTimedOut = false;
+            const results: BenchmarkCellResult[] = [];
+            let overallTimedOut = false;
 
-        // Run sequentially (one container at a time) so languages never compete for CPU
-        for (const rc of resolvedCases) {
-            const caseCells: BenchmarkCellResult[] = [];
-            for (const sol of solutions) {
-                if (performance.now() - overallStart > BENCHMARK_OVERALL_LIMIT_MS) {
-                    overallTimedOut = true;
-                    break;
+            // Run sequentially (one container at a time) so languages never compete for CPU
+            for (const rc of resolvedCases) {
+                const caseCells: BenchmarkCellResult[] = [];
+                for (const sol of solutions) {
+                    if (performance.now() - overallStart > BENCHMARK_OVERALL_LIMIT_MS) {
+                        overallTimedOut = true;
+                        break;
+                    }
+                    const cell = await runBenchmarkCell(sol.language, sol.code, rc.n, rc.input);
+                    caseCells.push(cell);
                 }
-                const cell = await runBenchmarkCell(sol.language, sol.code, rc.n, rc.input);
-                caseCells.push(cell);
-            }
 
-            // Verify outputs against expectedOutput if given, or consensus across languages
-            const okCells = caseCells.filter((c) => c.status === 'ok');
-            if (rc.expectedOutput !== undefined) {
-                const expectedNorm = normalizeOutput(rc.expectedOutput);
-                for (const c of okCells) {
-                    if (normalizeOutput(c.stdout) !== expectedNorm) {
-                        c.status = 'wrong_answer';
-                        c.error = 'Output did not match expected output';
+                // Verify outputs against expectedOutput if given, or consensus across languages
+                const okCells = caseCells.filter((c) => c.status === 'ok');
+                if (rc.expectedOutput !== undefined) {
+                    const expectedNorm = normalizeOutput(rc.expectedOutput);
+                    for (const c of okCells) {
+                        if (normalizeOutput(c.stdout) !== expectedNorm) {
+                            c.status = 'wrong_answer';
+                            c.error = 'Output did not match expected output';
+                        }
+                    }
+                } else if (okCells.length > 1) {
+                    const counts = new Map<string, number>();
+                    for (const c of okCells) {
+                        const norm = normalizeOutput(c.stdout);
+                        counts.set(norm, (counts.get(norm) || 0) + 1);
+                    }
+                    let consensusOut = '';
+                    let maxCount = 0;
+                    for (const [out, cnt] of counts.entries()) {
+                        if (cnt > maxCount) {
+                            maxCount = cnt;
+                            consensusOut = out;
+                        }
+                    }
+                    // Flag outputs that disagree with consensus (or all if complete tie with >1 unique outputs)
+                    for (const c of okCells) {
+                        const norm = normalizeOutput(c.stdout);
+                        if (maxCount === 1 || norm !== consensusOut) {
+                            c.status = 'wrong_answer';
+                            c.error = maxCount === 1
+                                ? 'Outputs differed across all languages'
+                                : 'Output disagreed with majority of languages';
+                        }
                     }
                 }
-            } else if (okCells.length > 1) {
-                const counts = new Map<string, number>();
-                for (const c of okCells) {
-                    const norm = normalizeOutput(c.stdout);
-                    counts.set(norm, (counts.get(norm) || 0) + 1);
-                }
-                let consensusOut = '';
-                let maxCount = 0;
-                for (const [out, cnt] of counts.entries()) {
-                    if (cnt > maxCount) {
-                        maxCount = cnt;
-                        consensusOut = out;
-                    }
-                }
-                // Flag outputs that disagree with consensus (or all if complete tie with >1 unique outputs)
-                for (const c of okCells) {
-                    const norm = normalizeOutput(c.stdout);
-                    if (maxCount === 1 || norm !== consensusOut) {
-                        c.status = 'wrong_answer';
-                        c.error = maxCount === 1
-                            ? 'Outputs differed across all languages'
-                            : 'Output disagreed with majority of languages';
-                    }
-                }
+
+                results.push(...caseCells);
+                if (overallTimedOut) break;
             }
 
-            results.push(...caseCells);
-            if (overallTimedOut) break;
-        }
-
-        return res.json({
-            overallTimedOut,
-            sizes: resolvedCases.map((c) => c.n),
-            results,
+            return {
+                status: 200,
+                body: {
+                    overallTimedOut,
+                    sizes: resolvedCases.map((c) => c.n),
+                    results,
+                },
+            };
         });
+
+        return res.status(payload.status).json(payload.body);
     } catch (error: any) {
         console.error('CRITICAL: Server benchmark error', error);
         return res.status(500).json({ error: 'Server benchmark failed', details: error.message });

@@ -42,10 +42,17 @@ case "$COMMAND" in
         
         # Wait for services to be ready
         echo "Waiting for API to be ready..."
-        sleep 10
-        
+        for i in $(seq 1 30); do
+            if curl -sf http://localhost:3001/ > /dev/null; then
+                break
+            fi
+            sleep 1
+        done
+
+        FAILED=0
+
         echo -e "\nTesting Python Runner..."
-        PYTHON_RES=$(curl -s -X POST http://localhost:3000/execute \
+        PYTHON_RES=$(curl -s -X POST http://localhost:3001/execute \
              -H "Content-Type: application/json" \
              -d '{"language": "python", "code": "print(\"Hello World from Python!\")"}')
         echo "$PYTHON_RES"
@@ -53,10 +60,11 @@ case "$COMMAND" in
              echo -e "${GREEN}Python test passed${NC}"
         else
              echo -e "${RED}Python test failed${NC}"
+             FAILED=1
         fi
              
         echo -e "\nTesting Node.js Runner..."
-        NODE_RES=$(curl -s -X POST http://localhost:3000/execute \
+        NODE_RES=$(curl -s -X POST http://localhost:3001/execute \
              -H "Content-Type: application/json" \
              -d '{"language": "nodejs", "code": "console.log(\"Hello World from Node!\")"}')
         echo "$NODE_RES"
@@ -64,9 +72,11 @@ case "$COMMAND" in
              echo -e "${GREEN}Node.js test passed${NC}"
         else
              echo -e "${RED}Node.js test failed${NC}"
+             FAILED=1
         fi
              
         echo -e "\n${GREEN}Tests complete.${NC}"
+        exit $FAILED
         ;;
     clean)
         echo -e "${GREEN}Cleaning up...${NC}"
